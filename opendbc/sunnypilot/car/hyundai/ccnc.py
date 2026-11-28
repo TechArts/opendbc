@@ -261,8 +261,8 @@ class LongMain:
   limiter went off 10-20 ms after openpilot's SCC_CONTROL showed main on; with main off on the car side it stays on, routes 98 / 99).
   - From cruise main off: the camera gets nothing while the limiter comes. Once it is on, the car is shown cruise main on (show_main:
     openpilot's SCC_CONTROL and dash) until the engine has turned it off; then the camera gets a short MAIN and its main rises as for a short
-    press. No limiter within LONG_MAIN_LIMITER_WAIT_FRAMES: the short MAIN goes out then. Still on at LONG_MAIN_TIMEOUT_FRAMES: nothing more
-    is sent (the limiter stays on, as on the stock car).
+    press. No limiter within LONG_MAIN_LIMITER_WAIT_FRAMES: the short MAIN goes out then. Still on at LONG_MAIN_TIMEOUT_FRAMES: the short MAIN
+    goes out anyway (the pre-fix behaviour), so the camera's main comes on and the engine is not left with its limiter on.
   - From cruise main on: the camera gets the short MAIN at once and turns its main off, as for a short press."""
 
   def __init__(self):
@@ -291,11 +291,8 @@ class LongMain:
       limiter = limiter_request or limiter_on
       self.limiter_seen |= limiter
       self.limiter_on_seen |= limiter_on
-      if not limiter and (self.limiter_seen or self.frames >= LONG_MAIN_LIMITER_WAIT_FRAMES):
+      if (not limiter and (self.limiter_seen or self.frames >= LONG_MAIN_LIMITER_WAIT_FRAMES)) or self.frames >= LONG_MAIN_TIMEOUT_FRAMES:
         self.short_main_start = self.frames
-      elif self.frames >= LONG_MAIN_TIMEOUT_FRAMES:
-        self.frames = None
-        return
       else:
         self.show_main = self.limiter_on_seen
         return

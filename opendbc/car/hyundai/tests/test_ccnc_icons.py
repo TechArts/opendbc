@@ -352,11 +352,12 @@ class TestMainForward(unittest.TestCase):
     self.assertEqual(short, list(range(15, 27)))
     self.assertFalse(any(m for _, m, _ in out[:15]))  # no limiter: nothing shown before the short MAIN
 
-  def test_a_limiter_that_stays_on_gets_nothing_after_the_timeout(self):
+  def test_a_limiter_that_stays_on_gets_the_short_main_at_the_timeout(self):
     out = self._from_off(lambda i, shown: (i >= 3, i >= 5), frames=80)
-    self.assertFalse(any(s for s, _, _ in out))
+    short = [i for i, (s, _, _) in enumerate(out) if s]
+    self.assertEqual(short, list(range(35, 47)))  # the pre-fix short MAIN at 350 ms: the camera's main comes on, the limiter is not left on
     main = [i for i, (_, m, _) in enumerate(out) if m]
-    self.assertEqual(main, list(range(5, 35)))  # main shown while waiting, then the limiter stays on as on the stock car
+    self.assertEqual(main, list(range(5, 80)))  # shown while waiting, then through the camera's own main
 
 
 if __name__ == "__main__":
