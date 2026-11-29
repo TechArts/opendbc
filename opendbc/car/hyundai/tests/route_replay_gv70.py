@@ -40,12 +40,6 @@ CAN_LEAD_US = 20000  # a CAN batch's logMonoTime may run ahead of the controller
 CACHE = os.environ.get("GV70_REPLAY_CACHE", os.path.expanduser("~/workspace/comma/out/replay-cache"))
 
 
-class _CI:
-  @staticmethod
-  def get_longitudinal_tuning_sp(CP, CP_SP):
-    return CP_SP
-
-
 def parse_time(s):
   if ":" in s:
     m, sec = s.split(":")
@@ -107,58 +101,19 @@ def segment_count(prefix):
   return n
 
 
-def fingerprint_of(rows, seconds=10.0):
-  """card.py's fingerprint: {bus: {address: length}} of the first frames of the drive (buses 0-2)."""
-  from opendbc.car import gen_empty_fingerprint
-  fp, t_first = gen_empty_fingerprint(), None
-  for kind, ns, val in rows:
-    if kind != 'can':
-      continue
-    t_first = ns if t_first is None else t_first
-    if ns - t_first > seconds * 1e9:
-      break
-    for addr, src, dat in val:
-      if src <= 2:
-        fp[src][addr] = len(dat)
-  return fp
+def as_carcontrol(d):
+  """A decoded 'cc' row in the shape of a carControl (for gv70.fill_carcontrol)."""
+  return SimpleNamespace(enabled=d["enabled"], latActive=d["latActive"], longActive=d["longActive"],
+                         actuators=SimpleNamespace(steeringAngleDeg=d["steeringAngleDeg"], accel=d["accel"], torque=d["torque"],
+                                                   curvature=d["curvature"]),
+                         cruiseControl=SimpleNamespace(cancel=d["cancel"], resume=d["resume"], override=d["override"]),
+                         hudControl=SimpleNamespace(setSpeed=d["setSpeed"], speedVisible=d["speedVisible"],
+                                                    leadDistanceBars=d["leadDistanceBars"]))
 
 
-def make_carcontroller(params, fingerprint, alpha_long):
-  from opendbc.car.hyundai.interface import CarInterface
-  from opendbc.car.hyundai.tests.gv70 import car_params
-  from opendbc.sunnypilot.car.interfaces import _initialize_custom_longitudinal_tuning
-  cp, cp_sp = car_params(alpha_long=alpha_long, fingerprint=fingerprint)
-  _initialize_custom_longitudinal_tuning(_CI, cp, cp_sp, params)
-  return cp, cp_sp, CarInterface(cp, cp_sp)
-
-
-def fill_carcontrol(d, force_lat_off):
-  from opendbc.car import structs
-  CC = structs.CarControl()
-  CC.enabled = bool(d["enabled"])
-  CC.latActive = bool(d["latActive"]) and not force_lat_off
-  CC.longActive = bool(d["longActive"])
-  CC.actuators.steeringAngleDeg = float(d["steeringAngleDeg"])
-  CC.actuators.accel = float(d["accel"])
-  CC.actuators.torque = float(d["torque"])
-  CC.actuators.curvature = float(d["curvature"])
-  CC.cruiseControl.cancel = bool(d["cancel"])
-  CC.cruiseControl.resume = bool(d["resume"])
-  CC.cruiseControl.override = bool(d["override"])
-  CC.hudControl.setSpeed = float(d["setSpeed"])
-  CC.hudControl.speedVisible = bool(d["speedVisible"])
-  CC.hudControl.leadDistanceBars = int(d["leadDistanceBars"])
-  return CC
-
-
-def fill_carcontrol_sp(d):
-  from opendbc.car import structs
-  CC_SP = structs.CarControlSP()
-  if d is not None:
-    CC_SP.mads.available = bool(d["available"])
-    CC_SP.mads.enabled = bool(d["enabled"])
-    CC_SP.mads.active = bool(d["active"])
-  return CC_SP
+def as_carcontrol_sp(d):
+  """A decoded 'ccsp' row in the shape of a carControlSP (None: not logged)."""
+  return None if d is None else SimpleNamespace(mads=SimpleNamespace(**d))
 
 
 def runs_of(times, step=0.05):
@@ -174,6 +129,7 @@ def runs_of(times, step=0.05):
 
 def replay(prefix, t_a, t_b, pad=40.0, warm=100, to_panda=True, tx_filter=None):
   from opendbc.car import CanData
+  from opendbc.car.hyundai.tests import gv70
   from opendbc.safety.tests.libsafety import libsafety_py
   n = segment_count(prefix)
   if not n:
@@ -184,7 +140,7 @@ def replay(prefix, t_a, t_b, pad=40.0, warm=100, to_panda=True, tx_filter=None):
   rec_cp = next((v for k, _, v in seg0 if k == 'cp'), None)
   alpha_long = rec_cp["long"] if rec_cp else True
   first, last = max(0, int((t_a - pad) // 60)), min(n - 1, int((t_b + 5.0) // 60))
-  cp, cp_sp, CI = make_carcontroller(params, fingerprint_of(seg0), alpha_long)
+  cp, cp_sp, CI = gv70.make_interface(params, gv70.fingerprint((ns, val) for k, ns, val in seg0 if k == 'can'), alpha_long)
   cc, cs = CI.CC, CI.CS
   print(f"CarParams: flags {cp.flags}, safetyParam {int(cp.safetyConfigs[-1].safetyParam)}, SP safetyParam {cp_sp.safetyParam}; recorded (old build): {rec_cp}")
 
@@ -234,8 +190,8 @@ def replay(prefix, t_a, t_b, pad=40.0, warm=100, to_panda=True, tx_filter=None):
         S.set_timer(timer & 0xFFFFFFFF)
         CI.update(pending)
         pending = []
-        CC = fill_carcontrol(val, force_lat_off=cycle < warm)
-        _, sends = CI.apply(CC.as_reader(), fill_carcontrol_sp(cc_sp_src), ns)
+        CC = gv70.fill_carcontrol(as_carcontrol(val), force_lat_off=cycle < warm)
+        _, sends = CI.apply(CC.as_reader(), gv70.fill_carcontrol_sp(as_carcontrol_sp(cc_sp_src)), ns)
         cycle += 1
         sent_active = False
         for addr, dat, bus in sends:
