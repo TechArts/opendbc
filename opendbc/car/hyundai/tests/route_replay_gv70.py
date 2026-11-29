@@ -30,8 +30,7 @@ from types import SimpleNamespace
 import pickle
 import subprocess
 
-CEREAL = os.environ.get("GV70_REPLAY_CEREAL", os.path.expanduser(
-  "~/Library/Mobile Documents/com~apple~CloudDocs/Personal/Notes/Personal/RedLightAlert/tools/analysis"))  # holds cereal/log.capnp
+ANALYSIS_TOOLS_ENV = "GV70_ANALYSIS_TOOLS"  # the analysis tools dir, which holds cereal/log.capnp
 SAFETY_HYUNDAI_CANFD = 28  # opendbc/safety/declarations.h; importing the schema from structs would load a second capnp schema
 EPS_ANGLE_MAX, GUARD_BAND = 175.0, 10.0  # LFA_ALT: the EPS faults on a request beyond it; takeover.GUARD_MAX_ERROR
 GAP_MS_ALERT = 25.0  # a cycle is 10 ms: more than this without a 0xCB at the car is a gap worth listing
@@ -51,13 +50,21 @@ def mmss(t):
   return f"{int(t // 60)}:{t % 60:04.1f}"
 
 
+def analysis_tools() -> str:
+  path = os.environ.get(ANALYSIS_TOOLS_ENV)
+  if not path:
+    raise SystemExit(f"{ANALYSIS_TOOLS_ENV} is not set: point it at the analysis tools dir (it holds cereal/log.capnp) to decode a segment")
+  return os.path.expanduser(path)
+
+
 def decode_segment(path, out):
   """Runs in its own interpreter (the cereal schema and opendbc's car.capnp cannot be loaded into one): rlog.zst -> pickle of what the replay reads.
   ('can', ns, [(addr, src, dat)]), ('cc', ns, dict), ('ccsp', ns, dict), ('ps', ns, (allowed, lateral)), ('cs', ns), ('init', params), ('cp', long)."""
   import capnp
   import zstandard
   capnp.remove_import_hook()
-  log = capnp.load(f"{CEREAL}/cereal/log.capnp", imports=[f"{CEREAL}/cereal", f"{CEREAL}/cereal/include"])
+  cereal = analysis_tools()
+  log = capnp.load(f"{cereal}/cereal/log.capnp", imports=[f"{cereal}/cereal", f"{cereal}/cereal/include"])
   raw = zstandard.ZstdDecompressor().stream_reader(io.BytesIO(open(path, 'rb').read())).read()
   rows = []
   for ev in log.Event.read_multiple_bytes(raw):
@@ -90,6 +97,7 @@ def load_segment(prefix, seg):
   os.makedirs(CACHE, exist_ok=True)
   out = os.path.join(CACHE, f"{os.path.basename(prefix)}--{seg}.pkl")
   if not os.path.exists(out) or os.path.getmtime(out) < os.path.getmtime(src):
+    analysis_tools()  # fail here with the message, not inside the decoder
     subprocess.run([sys.executable, os.path.abspath(__file__), "--decode", src, out], check=True)
   return pickle.load(open(out, 'rb'))
 
