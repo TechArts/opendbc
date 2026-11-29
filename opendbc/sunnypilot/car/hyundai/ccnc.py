@@ -275,13 +275,16 @@ class LongMain:
     The short MAIN waits LONG_MAIN_LIMITER_OFF_FRAMES after the limiter's first off frame: a press edge the camera gets while it still has the
     limiter on is dropped, holding the button afterwards does not help (b2 17:26.0, b3 3:22.5, 6 ms after; route 94 seg 2 0-5 ms before).
     Camera's main not on LONG_MAIN_RETRY_FRAMES after the short MAIN started (and never on since): one more short MAIN, at most one, none
-    starting after LONG_MAIN_RETRY_LAST_FRAME.
+    starting after LONG_MAIN_RETRY_LAST_FRAME. The camera's main seen on in the retry's first 10 ms (before the camera could answer the retry
+    itself, >= 14 ms) is a late answer to the first short MAIN: the retry stops at once, its frame not yet out if that is an odd frame (CRUISE_BUTTONS
+    copies on even frames only), so the camera gets no second press that would turn its main off again.
   - From cruise main on: the camera gets the short MAIN at once and turns its main off, as for a short press (no retry)."""
 
   def __init__(self):
     self.frames: int | None = None  # frames since the long MAIN started; None: none in progress
     self.short_main_start: int | None = None  # value of frames when the camera's short MAIN started
     self.retry_start: int | None = None  # value of frames when the one retried short MAIN started
+    self.retry_stopped = False  # the camera's main came on in the retry's first 10 ms: the rest of the retry is not sent
     self.limiter_off_frames = -1  # frames since the limiter's first off frame in this press (-1: limiter not seen yet, or on)
     self.camera_main_seen = False  # the camera's main was on at some frame since the short MAIN started
     self.from_off = False
@@ -295,7 +298,7 @@ class LongMain:
     if long_main and not self.long_main_prev:
       self.frames, self.from_off = 0, not camera_main
       self.short_main_start = None if self.from_off else 0
-      self.retry_start = None
+      self.retry_start, self.retry_stopped = None, False
       self.limiter_seen = self.limiter_on_seen = self.camera_main_seen = False
       self.limiter_off_frames = -1
     elif self.frames is not None:
@@ -323,7 +326,8 @@ class LongMain:
         self.frames <= LONG_MAIN_RETRY_LAST_FRAME):
       self.retry_start = self.frames
     since_last = self.frames - (self.short_main_start if self.retry_start is None else self.retry_start)
-    self.short_main = since_last < MAIN_PRESS_FRAMES
+    self.retry_stopped |= self.retry_start is not None and self.camera_main_seen and since_last <= 1
+    self.short_main = since_last < MAIN_PRESS_FRAMES and not self.retry_stopped
     self.show_main = self.from_off and not camera_main and since_last < LONG_MAIN_SHOW_FRAMES
     if not (self.short_main or self.show_main):
       self.frames = None

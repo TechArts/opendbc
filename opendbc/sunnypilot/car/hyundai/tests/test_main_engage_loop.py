@@ -217,11 +217,25 @@ class TestMainEngageLoop(unittest.TestCase):
     self.assertFalse(self.cam_main)
     self.assertEqual(self.engage_requests, 0)
 
-  def test_late_camera_answer_gets_no_retry(self):
-    # the camera answers the first short MAIN 150 ms late, before the retry is due: a retry would toggle its main off again
-    short = self._long_main_from_off(camera_delay=15)
+  def test_late_camera_answer_before_the_retry_is_due_gets_no_retry(self):
+    # first short MAIN 12-22 (start 11), retry due at 29: an answer 160 ms late is seen at 29, so no retry starts
+    short = self._long_main_from_off(camera_delay=16)
     self.assertEqual(self._runs(short), [(12, 22)])
     self._assert_engaged()
+
+  def test_late_camera_answer_after_the_retry_started_stops_it_before_it_goes_out(self):
+    # 170 ms late: the retry has started (frame 29) when the answer is seen (frame 30), but its first frame (30, even) is not sent yet
+    short = self._long_main_from_off(camera_delay=17)
+    self.assertEqual(self._runs(short), [(12, 22)])
+    self._assert_engaged()
+
+  def test_late_camera_answer_after_the_retry_went_out_turns_the_main_off(self):
+    # 180 ms late (the camera answered in 14-43 ms on 35 presses): the retry's first frame (30) reached the camera before its main was seen,
+    # and a main seen later can be the retry's own answer, so the retry is held; the camera toggles the main off again. Pinned so a
+    # LONG_MAIN_RETRY_FRAMES change cannot move this edge unnoticed
+    short = self._long_main_from_off(camera_delay=18)
+    self.assertEqual(self._runs(short), [(12, 22), (30, 40)])
+    self.assertFalse(self.cam_main)
 
   def test_no_retry_after_the_timeout(self):
     # the timeout's short MAIN (frame 35) is too late for a retry the camera could still answer inside the 0.5 s engage window
