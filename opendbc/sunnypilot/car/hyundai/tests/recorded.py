@@ -47,10 +47,17 @@ def index() -> dict:
     return json.load(f)
 
 
+def fixture_dir(name: str) -> str:
+  r = root()
+  if r is None:
+    raise ValueError(f"{ENV} not set")
+  return os.path.join(r, name)
+
+
 def check_sha256(name: str, entry: dict) -> None:
   """The index's sha256 of each segment file (make_fixtures.py), so a changed fixture cannot silently move the pinned outputs."""
   for rel, want in entry.get("sha256", {}).items():
-    with open(os.path.join(root(), name, rel), "rb") as f:
+    with open(os.path.join(fixture_dir(name), rel), "rb") as f:
       got = hashlib.sha256(f.read()).hexdigest()
     if got != want:
       raise ValueError(f"fixture {name}: {rel} sha256 {got[:12]} != index {want[:12]}")
@@ -64,7 +71,7 @@ def messages(name):
     check_sha256(name, entry)
     out = []
     for seg in sorted(entry["segs"]):
-      path = os.path.join(root(), name, f"{entry['route']}--{seg}", "rlog.zst")
+      path = os.path.join(fixture_dir(name), f"{entry['route']}--{seg}", "rlog.zst")
       out.extend(LogReader(path))
     _MESSAGES[name] = out
   return _MESSAGES[name]

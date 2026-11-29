@@ -20,7 +20,7 @@ def test_recorded_can(name, replay):
   reason = recorded.skip_reason()
   if reason:
     pytest.skip(reason)
-  if not os.path.isdir(os.path.join(recorded.root(), name)):
+  if not os.path.isdir(recorded.fixture_dir(name)):
     pytest.skip(f"fixture {name} not in GV70_FIXTURES")
   expected = recorded.load_expected()[name][replay]
   got = recorded.REPLAYS[replay](name)
