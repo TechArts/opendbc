@@ -19,10 +19,10 @@ CAMERA_STALE_FRAMES = 30  # 0.3 s of CarState updates: strictly inside the panda
 NAV_SPEED_UNIT_MPH = 2  # HU_Navi_ISLW_PE Navi_ISLW_SpdUnit: only 2 = mph (US car) is observed; every other unit is invalid until seen
 NAV_STALE_FRAMES = 300  # 3 s of CarState updates: the head unit's send rate is not measured, so be lenient (the limit only drives a map-source fallback)
 NAV_SPEED_NONE = (0, 255)  # Navi_ISLW_SpdLimit sentinels: no limit
-CAMERA_SIGN_STOP = 8  # CCNC_0x162 SIGNS: the camera sees a stop sign ahead (route logs: on 41-73 m before the stop, ~4-9 s)
-SWRC_STALE_FRAMES = 50  # 0.5 s of CarState updates: SWRC_01 arrives at ~5 Hz and on every change (route 87), so 0.5 s is > 2 periods
-CUSTOM_BUTTON_PRESSED = 1  # SWRC_01 Audio_CustomSw3Sta while the programmable wheel button is held (route 87: only 0 and 1 seen)
-ISLA_SIGN_SCHOOL_CROSSING = 1  # FR_CMR_02_100ms ISLA_AddtnlSign "School Crossing" (routes 74-8d: 1.5 % of moving time; ISLA_SchoolZone never set)
+CAMERA_SIGN_STOP = 8  # CCNC_0x162 SIGNS: the camera sees a stop sign ahead (on 41-73 m before the stop, ~4-9 s)
+SWRC_STALE_FRAMES = 50  # 0.5 s of CarState updates: SWRC_01 arrives at ~5 Hz and on every change, so 0.5 s is > 2 periods
+CUSTOM_BUTTON_PRESSED = 1  # SWRC_01 Audio_CustomSw3Sta while the programmable wheel button is held (only 0 and 1 seen)
+ISLA_SIGN_SCHOOL_CROSSING = 1  # FR_CMR_02_100ms ISLA_AddtnlSign "School Crossing" (1.5 % of moving time; ISLA_SchoolZone never set)
 
 
 def ccnc_lfa_steering(CP, CP_SP) -> bool:
@@ -201,5 +201,5 @@ class CarStateExt:
     ret_sp.navSpeedLimit = self.update_nav_speed_limit(cp)
     ret_sp.customButton = self.update_custom_button(cp)
     ret_sp.speedLimitSchoolSign = self.update_school_sign(cp, cp_cam)
-    # GV70 CCNC: a long MAIN is its own bit, held until the release; a short MAIN is a ~0.11 s ADAPTIVE_CRUISE_MAIN_BTN pulse (routes 94-9f)
+    # GV70 CCNC: a long MAIN is its own bit, held until the release; a short MAIN is a ~0.11 s ADAPTIVE_CRUISE_MAIN_BTN pulse
     ret_sp.mainCruiseLong = bool(self.cruise_buttons_msg.get("NORMAL_CRUISE_MAIN_BTN", 0))
