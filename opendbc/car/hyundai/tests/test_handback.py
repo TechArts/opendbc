@@ -199,9 +199,9 @@ class TestCarControllerHandback(unittest.TestCase):
     return cc
 
   def _send(self, cc, steer_req, apply_torque=0):
-    """create_canfd_msgs (0xCB) and the MDPS copy (CcncCarController.update), as CarController.update builds them for one frame."""
+    """create_canfd_msgs (0xCB) and the MDPS copy (CcncCarController.update_ccnc), as CarController.update builds them for one frame."""
     msgs = self.cc.create_canfd_msgs(steer_req, apply_torque, 0.0, 0.0, False, self.hud, self.cs, cc)
-    msgs += CcncCarController.update(self.cc, self.cs, cc)
+    msgs += CcncCarController.update_ccnc(self.cc, self.cs, cc)
     self.cc.frame += 2
     self._last = {m[0]: m[1] for m in msgs}
     return {m[0] for m in msgs}
@@ -307,7 +307,7 @@ class TestCarControllerHandback(unittest.TestCase):
     self.cs.out.buttonEvents = [structs.CarState.ButtonEvent(type=t, pressed=True) for t in buttons]
     cc = structs.CarControl()
     self.cc.create_canfd_msgs(False, 0, 0.0, 0.0, False, self.hud, self.cs, cc)
-    msgs = CcncCarController.update(self.cc, self.cs, cc)
+    msgs = CcncCarController.update_ccnc(self.cc, self.cs, cc)
     self.cc.frame += 1
     parser = CANParser(DBC_NAME, [("CCNC_0x161", 0)], 0)
     parser.update([(0, [(m[0], m[1], 0) for m in msgs if m[0] == 0x161])])
@@ -326,7 +326,7 @@ class TestCarControllerHandback(unittest.TestCase):
   def _control_msgs(self, lat_active=True, enabled=False):
     cc = structs.CarControl(enabled=enabled, latActive=lat_active)
     msgs = self.cc.create_canfd_msgs(True, 1, 0.0, 0.0, False, self.hud, self.cs, cc)
-    msgs += CcncCarController.update(self.cc, self.cs, cc)
+    msgs += CcncCarController.update_ccnc(self.cc, self.cs, cc)
     return {m[0]: m[1] for m in msgs}
 
   def test_counter_follows_camera(self):
@@ -438,7 +438,7 @@ class TestLateralSenderWithPanda(unittest.TestCase):
     cc = structs.CarControl()
     cc.enabled, cc.latActive = enabled, lat_active
     msgs = self.cc.create_canfd_msgs(steer_req, 1 if steer_req else 0, 0.0, 0.0, False, self.hud, self.cs, cc)
-    msgs += CcncCarController.update(self.cc, self.cs, cc)
+    msgs += CcncCarController.update_ccnc(self.cc, self.cs, cc)
     self.cc.frame += 1
     camera = camera_first and self.safety.safety_fwd_hook(2, 0xCB) == 0
     real_mdps = camera_first and self.safety.safety_fwd_hook(0, 0xEA) == 2

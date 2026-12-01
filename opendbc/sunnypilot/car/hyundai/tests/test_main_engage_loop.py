@@ -56,7 +56,7 @@ class TestMainEngageLoop(unittest.TestCase):
     for _ in range(2):
       self.cc.frame = self.frame
       self.frame += 1
-      for addr, dat, bus in CcncCarController.update(self.cc, self.cs, structs.CarControl()):
+      for addr, dat, bus in CcncCarController.update_ccnc(self.cc, self.cs, structs.CarControl()):
         if (addr, bus) != (0x1CF, 2):
           continue
         # the frame passes the panda tx checks and the (simulated) camera sees it
@@ -102,7 +102,7 @@ class TestMainEngageLoop(unittest.TestCase):
 
   def test_other_buttons_are_the_drivers(self):
     self.cs.cruise_buttons_msg = {**_defaults("CRUISE_BUTTONS"), "CRUISE_BUTTONS": 4}
-    msgs = CcncCarController.update(self.cc, self.cs, structs.CarControl())
+    msgs = CcncCarController.update_ccnc(self.cc, self.cs, structs.CarControl())
     dat = next(m[1] for m in msgs if m[0] == 0x1CF)
     parser = CANParser(DBC_NAME, [("CRUISE_BUTTONS", 0)], 2)
     parser.update([(1, [(0x1CF, dat, 2)])])

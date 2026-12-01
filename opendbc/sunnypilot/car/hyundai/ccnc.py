@@ -6,13 +6,16 @@ See the LICENSE.md file in the root directory for more details.
 """
 
 import numpy as np
+from opendbc.can import CANPacker
 from opendbc.car import DT_CTRL, structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.common.filter_simple import FirstOrderFilter
 from opendbc.car.crc import CRC8J1850, mk_crc8_fun
+from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.values import HyundaiFlags, Buttons
 from opendbc.sunnypilot.car.hyundai.carstate_ext import ccnc_lfa_steering
 from opendbc.sunnypilot.car.hyundai.lfa_alt import mdps_aci_lv2_for_camera
+from opendbc.sunnypilot.car.hyundai.mads import MadsDataSP
 from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP, HyundaiSafetyFlagsSP
 
 cruise_buttons_checksum = mk_crc8_fun(CRC8J1850, init_crc=0x97, xor_out=0x97)  # mk_crc8_fun xors init with xor_out: register starts at 0
@@ -340,6 +343,16 @@ class LongMain:
 
 
 class CcncCarController:
+  CP: structs.CarParams
+  CAN: CanBus
+  packer: CANPacker
+  frame: int
+  mads: MadsDataSP
+  lead_one: structs.LeadData
+  lead_distance: float
+  lead_visible: bool
+  cancel_counter: int
+
   def __init__(self, CP, CP_SP):
     self.handback = None  # CameraHandback on the GV70 (CAMERA_HANDBACK), set by the car controller
     self.send_lat = True  # openpilot sends the lateral frames (0xCB, MDPS copy) this frame, False while the camera's nudge steers
@@ -384,7 +397,7 @@ class CcncCarController:
     """The cruise main state openpilot shows the car (SCC_CONTROL MainMode_ACC, dash): the camera's, or on during a long MAIN (LongMain)."""
     return bool(CS.main_cruise_enabled or self.long_main.show_main)
 
-  def update(self, CS, CC):
+  def update_ccnc(self, CS, CC):
     can_sends = []
 
     if self.ccnc_lka_alt_buttons:
