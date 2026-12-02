@@ -85,7 +85,8 @@ def _ccnc_0x161(lat_active=False, paused=False, passthrough_lat=False, camera_lf
   can = CanBus(None, fingerprint)
   hud = hud or structs.CarControl.HUDControl(leadDistanceBars=2, leftLaneVisible=True, rightLaneVisible=True)
   msg = create_ccnc_0x161(CANPacker(DBC_NAME), can, 5, msg_161 if msg_161 is not None else _defaults("CCNC_0x161"), False, lat_active, paused, True,
-                          True, False, hud, 62, 20.0, False, False, None, passthrough_lat, camera_lfa_on, out, msg_1b5, cc)
+                          True, False, hud, 62, 20.0, False, False, None, passthrough_lat, camera_lfa_on,
+                          out=out if out is not None else structs.CarState(), cc=cc if cc is not None else structs.CarControl(), msg_1b5=msg_1b5)
   parser = CANParser(DBC_NAME, [("CCNC_0x161", 0)], msg[2])
   parser.update([(0, [msg])])
   return parser.vl["CCNC_0x161"]
