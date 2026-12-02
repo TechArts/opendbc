@@ -1391,7 +1391,7 @@ class TestNudgeResumeRoute55(unittest.TestCase):
     inactive frame at the measured angle (lat_resync), then ACTIVE frames follow."""
     kinds = []
     for step in range(6):
-      self.cc.lat_sent = step != 0  # step 0 follows an unsent cycle
+      self.cc.send_lat = step != 0  # step 0 follows an unsent cycle
       self.cs.out = structs.CarState(vEgo=self.V, vEgoRaw=self.V, steeringAngleDeg=5.3)
       self.cs.cam_lfa_icon, self.cs.cam_lka_ind = 0, 2
       self.cs.mdps = {"MDPS_ADASAciActvSta_Lv2": 1}

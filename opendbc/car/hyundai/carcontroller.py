@@ -142,7 +142,6 @@ class CarController(CarControllerBase, CcncCarController, EsccCarController, Lea
     self.BASELINE_VM = VehicleModel(get_baseline_safety_cp())
     self.apply_angle_last = 0
     self.lat_unsent = False  # latActive, but no ACTIVE 0xCB goes out this cycle (gain 0, driver takeover, or a request the panda would reject)
-    self.lat_sent = True  # the last cycle sent our 0xCB (False while the camera's lane-keeping nudge owns the slot)
     self.lat_resync = False  # this cycle's 0xCB is the inactive re-sync frame after an unsent cycle (T24)
 
     # camera hand-back (GV70 CCNC LFA_ALT): openpilot sends the lateral frames except while the car's own lane-keeping nudge steers, see handback.py
@@ -202,7 +201,8 @@ class CarController(CarControllerBase, CcncCarController, EsccCarController, Lea
     # angle control
     else:
       v_ego_raw = CS.out.vEgoRaw
-      self.panda_check.add_speed(v_ego_raw)
+      if self.takeover.enabled:
+        self.panda_check.add_speed(v_ego_raw)  # only the takeover's request window reads it
       model_angle = float(np.clip(actuators.steeringAngleDeg, -self.params.ANGLE_LIMITS.STEER_ANGLE_MAX, self.params.ANGLE_LIMITS.STEER_ANGLE_MAX))
 
       self.angle_filter.update_alpha(float(np.interp(CS.out.vEgo, [5, 10, 20], [0.2, 0.1, 0.0])))
@@ -224,7 +224,7 @@ class CarController(CarControllerBase, CcncCarController, EsccCarController, Lea
       in_region = self.takeover.enabled and self.takeover.step_capped(CS.out.steeringAngleDeg, CS.out.vEgo)
       if lat_active and apply_angle is None:
         self.takeover.latch_empty(CS.out.steeringAngleDeg, CS.out.vEgo)  # the vehicle model leaves no request: a resume near the guard region pauses
-      if lat_active and apply_angle is not None:
+      if lat_active and apply_angle is not None and self.takeover.enabled:  # takeover.limit returns the request unchanged when it is off
         apply_angle = self.takeover.limit(apply_angle, self.apply_angle_last, CS.out.steeringAngleDeg, CS.out.vEgo,
                                           self.request_window(v_ego_raw, self.apply_angle_last, in_region))
       self.takeover.note_unsendable(lat_active and apply_angle is None and in_region)
@@ -237,7 +237,7 @@ class CarController(CarControllerBase, CcncCarController, EsccCarController, Lea
       # one inactive frame at the measured angle, which puts both on the wheel (a 0.21 s gap once got 87 ACTIVE frames rejected,
       # 0.54 s without 0xCB). The hand-back counts it as a steering request, so it is sent: the panda's angle check runs on it even while the
       # camera still owns the slot.
-      self.lat_resync = bool(apply_steer_req) and not self.lat_sent
+      self.lat_resync = bool(apply_steer_req) and not self.send_lat  # send_lat still holds the last cycle's decision
       if self.lat_resync:
         apply_angle = None
 
@@ -373,7 +373,6 @@ class CarController(CarControllerBase, CcncCarController, EsccCarController, Lea
     if self.handback:
       send_lat = self.handback.update(CS, self.frame, steer_req=bool(apply_steer_req) or self.lat_resync)
     self.send_lat = send_lat
-    self.lat_sent = send_lat
     if self.lfa_alt_steering:
       if send_lat:
         lfa_alt_counter = self.handback.lfa_alt_counter.next(CS.lfa_alt.get("COUNTER")) if self.handback else None
