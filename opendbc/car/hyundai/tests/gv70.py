@@ -28,9 +28,9 @@ def car_params(candidate=CAR.GENESIS_GV70_2ND_GEN, alpha_long=True, lfa_alt=True
   return cp, CarInterface.get_params_sp(cp, candidate, fingerprint, [], alpha_long, False, False)
 
 
-def gv70_controller(alpha_long=True, tweak_sp=None):
+def gv70_controller(alpha_long=True, tweak_sp=None, candidate=CAR.GENESIS_GV70_2ND_GEN):
   """(CP, CP_SP, CarController, CarState); tweak_sp(CP_SP) may change the params before the controller is built."""
-  cp, cp_sp = car_params(alpha_long=alpha_long)
+  cp, cp_sp = car_params(candidate, alpha_long=alpha_long)
   if tweak_sp is not None:
     tweak_sp(cp_sp)
   return cp, cp_sp, CarController(DBC[cp.carFingerprint], cp, cp_sp), CarState(cp, cp_sp)

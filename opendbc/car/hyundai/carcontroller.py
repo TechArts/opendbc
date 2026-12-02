@@ -21,7 +21,7 @@ from opendbc.sunnypilot.car.hyundai.ccnc import CcncCarController
 from opendbc.sunnypilot.car.hyundai.cluster_alert import ClusterAlertCarController
 from opendbc.sunnypilot.car.hyundai.escc import EsccCarController
 from opendbc.sunnypilot.car.hyundai.icbm import IntelligentCruiseButtonManagementInterface
-from opendbc.sunnypilot.car.hyundai.lfa_alt import LFA_ALT_ANGLE_LIMITS, create_lfa_alt
+from opendbc.sunnypilot.car.hyundai.lfa_alt import LFA_ALT_ANGLE_LIMITS, create_lfa_alt, gv70_lfa_alt
 from opendbc.sunnypilot.car.hyundai.longitudinal.controller import LongitudinalController
 from opendbc.sunnypilot.car.hyundai.lead_data_ext import LeadDataCarController
 from opendbc.sunnypilot.car.hyundai.mads import MadsCarController
@@ -58,7 +58,8 @@ def get_baseline_safety_cp():
   return CarInterface.get_non_essential_params(ANGLE_SAFETY_BASELINE_MODEL)
 
 
-def compute_torque_reduction_gain(steering_torque, v_ego, lat_active, last_gain, stock_blend=0.0, all_speeds=False, curve_hold=None):
+def compute_torque_reduction_gain(steering_torque, v_ego, lat_active, last_gain, stock_blend=0.0, all_speeds=False, curve_hold=None,
+                                  hands_off_rise=GAIN_RISE_HANDS_OFF):
   """stock_blend, all_speeds, curve_hold: GV70 steer feel and curve hold, see steer_feel.py."""
   if lat_active:
     ceiling = np.interp(v_ego, [0.5, 1.5], [1.0, 0.85])
@@ -73,7 +74,7 @@ def compute_torque_reduction_gain(steering_torque, v_ego, lat_active, last_gain,
 
   else:
     target = 0.0
-  rise = GAIN_RISE_HANDS_OFF if abs(steering_torque) < GAIN_HANDS_OFF_TORQUE else GAIN_RISE
+  rise = hands_off_rise if abs(steering_torque) < GAIN_HANDS_OFF_TORQUE else GAIN_RISE
   gain = rate_limit(target, last_gain, -0.014, rise)
   return round(gain / 0.004) * 0.004
 
@@ -150,7 +151,8 @@ class CarController(CarControllerBase, CcncCarController, EsccCarController, Lea
 
     # GV70 steering takeover (HyundaiTakeover*), steer feel (HyundaiSteerFeel) and curve hold (HyundaiCurveHold)
     self.steer_feel_blend, self.steer_feel_all_speeds = steer_feel_blend(CP, CP_SP)
-    gv70_angle = CP.carFingerprint == CAR.GENESIS_GV70_2ND_GEN and self.lfa_alt_steering
+    gv70_angle = gv70_lfa_alt(CP, CP_SP)
+    self.gain_hands_off_rise = GAIN_RISE_HANDS_OFF if gv70_angle else GAIN_RISE  # GV70 only, upstream ramps at GAIN_RISE
     self.takeover = TakeoverFilter(CP_SP.hyundaiTakeoverTorque if gv70_angle else 0, CP_SP.hyundaiTakeoverReleaseTorque,
                                    CP_SP.hyundaiTakeoverHoldMs, CP_SP.hyundaiResumeAngleRateX10,
                                    1.0 / (CP.steerRatio * CP.wheelbase * 180.0 / math.pi), bool(CP_SP.flags & HyundaiFlagsSP.CURVE_HOLD),
@@ -228,7 +230,8 @@ class CarController(CarControllerBase, CcncCarController, EsccCarController, Lea
       self.takeover.note_unsendable(lat_active and apply_angle is None and in_region)
 
       apply_torque = compute_torque_reduction_gain(CS.out.steeringTorque, v_ego_raw, lat_active, self.apply_torque_last,
-                                                   self.steer_feel_blend, self.steer_feel_all_speeds, self.takeover.hold_state)
+                                                   self.steer_feel_blend, self.steer_feel_all_speeds, self.takeover.hold_state,
+                                                   self.gain_hands_off_rise)
       apply_steer_req = lat_active and apply_torque != 0 and apply_angle is not None
       # After a cycle without our 0xCB the panda steps from the last frame we sent, not from apply_angle_last: an ACTIVE frame now is replaced by
       # one inactive frame at the measured angle, which puts both on the wheel (a 0.21 s gap once got 87 ACTIVE frames rejected,
