@@ -41,7 +41,6 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
     # the camera's main state engages openpilot cruise (same flag the panda safety uses, so both transition on the same edge)
     self.long_main_button_engage = bool(CP.openpilotLongitudinalControl and CP_SP.safetyParam & HyundaiSafetyFlagsSP.MAIN_BUTTON_ENGAGE)
     self.main_button_enable = False
-    self.main_available = False
     self.main_qualified = False
     self.camera_main = False
     self.main_press_age = self.camera_rise_age = MAIN_PRESS_FRAMES + 1
@@ -359,16 +358,15 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
 
     if self.long_main_button_engage:
       main_pressed = any(be.type == ButtonType.mainCruise and be.pressed for be in ret.buttonEvents)
-      cp_scc = cp_cam if self.CP.flags & HyundaiFlags.CANFD_CAMERA_SCC else cp
-      scc_main = cp_scc.vl["SCC_CONTROL"]["MainMode_ACC"]  # also registers the message with a dynamic parser: ts_nanos only has it afterwards
-      camera_main = scc_main == 1 if cp_scc.ts_nanos["SCC_CONTROL"]["MainMode_ACC"] else None
+      # main-button engage implies LFA_ALT, which implies camera SCC
+      scc_main = cp_cam.vl["SCC_CONTROL"]["MainMode_ACC"]  # also registers the message with a dynamic parser: ts_nanos only has it afterwards
+      camera_main = scc_main == 1 if cp_cam.ts_nanos["SCC_CONTROL"]["MainMode_ACC"] else None
       cancel_pressed = any(be.type == ButtonType.cancel and be.pressed for be in ret.buttonEvents)
       self.main_button_enable = self.update_camera_main(camera_main, main_pressed, cancel_pressed)
       self.main_cruise_enabled = self.camera_main
       ret.cruiseState.available = self.main_qualified  # the panda's acc_main_on: every consumer sees the panda's view
     elif self.CP.openpilotLongitudinalControl:
       ret.cruiseState.available = self.get_main_cruise(ret)
-    self.main_available = bool(ret.cruiseState.available)
 
     CarStateExt.update_canfd_ext(self, ret, ret_sp, can_parsers, speed_factor)
 
