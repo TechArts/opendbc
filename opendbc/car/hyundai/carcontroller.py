@@ -1,7 +1,7 @@
 import math
 
 import numpy as np
-from opendbc.car.vehicle_model import VehicleModel, calc_slip_factor
+from opendbc.car.vehicle_model import VehicleModel
 from opendbc.car.common.filter_simple import FirstOrderFilter
 
 from opendbc.can import CANPacker
@@ -146,7 +146,7 @@ class CarController(CarControllerBase, CcncCarController, EsccCarController, Lea
 
     # camera hand-back (GV70 CCNC LFA_ALT): openpilot sends the lateral frames except while the car's own lane-keeping nudge steers, see handback.py
     self.handback = CameraHandback() if CP_SP.safetyParam & HyundaiSafetyFlagsSP.CAMERA_HANDBACK else None
-    self.panda_check = PandaAngleCheck(calc_slip_factor(self.VM), CP.steerRatio, CP.wheelbase)
+    self.panda_check = PandaAngleCheck(self.VM)
 
     # GV70 steering takeover (HyundaiTakeover*), steer feel (HyundaiSteerFeel) and curve hold (HyundaiCurveHold)
     self.steer_feel_blend, self.steer_feel_all_speeds = steer_feel_blend(CP, CP_SP)

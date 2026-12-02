@@ -5,7 +5,7 @@ from opendbc.car import structs
 from opendbc.car.hyundai.panda_angle import PandaAngleCheck
 from opendbc.car.hyundai.takeover import TakeoverFilter, ENTER_FRAMES, RESUME_FRAMES, FAULT_FRAMES, GUARD_FRAMES, CONVERGE_DEG, CONVERGE_FREE_DEG
 from opendbc.car.hyundai.tests.gv70 import car_params, dbc_defaults, gv70_controller, start_panda, stop_panda
-from opendbc.car.vehicle_model import VehicleModel, calc_slip_factor
+from opendbc.car.vehicle_model import VehicleModel
 from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP, HyundaiSafetyFlagsSP
 
 ICON_OFF, ICON_PAUSED, ICON_ACTIVE = 0, 1, 2  # CCNC_0x161 LFA_ICON: hidden / grey / green
@@ -15,7 +15,7 @@ EPS_ANGLE_MAX = 175.0  # LFA_ALT: the EPS faults on a request beyond it (lfa_alt
 def _panda_angle_check():
   """The mirror of the panda's angle model for the GV70, as the controller builds it."""
   cp, _ = car_params()
-  return PandaAngleCheck(calc_slip_factor(VehicleModel(cp)), cp.steerRatio, cp.wheelbase)
+  return PandaAngleCheck(VehicleModel(cp))
 
 
 def _wheel_speeds(counts):
