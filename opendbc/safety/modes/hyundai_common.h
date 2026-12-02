@@ -92,10 +92,9 @@ static void hyundai_common_main_pair(void) {
 }
 
 // main-button engage: the pause key (CANCEL) is a pause/resume toggle like the stock cruise. A press that starts with controls off and main on
-// resumes controls on its release (like RES); a press that starts with controls on only exits them (safety.hyundai_cancel_resume_armed)
-
-// main-button engage: a pause-key resume request lives only for one uninterrupted hold. A brake press, a main change (off, or off and on again) or a
-// lag fault (safety_rx_checks_invalid) while the key is down cancels it: the release then only pauses, the driver has to start a new press. A lost
+// resumes controls on its release (like RES); a press that starts with controls on only exits them (safety.hyundai_cancel_resume_armed).
+// The resume request lives only for one uninterrupted hold. A brake press, a main change (off, or off and on again) or a lag fault
+// (safety_rx_checks_invalid) while the key is down cancels it: the release then only pauses, the driver has to start a new press. A lost
 // heartbeat re-initializes the safety (init resets the request). The heartbeat engaged-mismatch counts are not part of this: openpilot cannot see them
 static void hyundai_common_cancel_resume_disarm(void) {
   safety.hyundai_cancel_resume_armed = false;

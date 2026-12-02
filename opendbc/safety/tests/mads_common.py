@@ -712,6 +712,26 @@ class MadsSafetyTestBase(unittest.TestCase):
     self.safety.set_mads_button_press(1)
     self.safety.tick_mads_state(False, False, False, False, False)
 
+  def test_quick_lfa_off_on_keeps_lateral(self):
+    """Route 2b 16:08: LFA off, then on again 2.4 s later. The off's mismatch count was at 2 when the on press came and the
+    3rd 1 Hz check ran 0.06 s after it, before the device heartbeat reported the re-enable: the panda dropped lateral while
+    openpilot was enabled. The press restarts the count, and the heartbeat catching up keeps lateral allowed."""
+    self._engage_lateral_with_button()
+
+    self.safety.set_heartbeat_engaged_mads(False)  # driver turned steering off on the device
+    for _ in range(2):
+      self.safety.mads_heartbeat_check()
+    self.assertTrue(self.safety.get_controls_allowed_lateral())
+
+    self._press_mads_button()  # driver turns it on again; the heartbeat has not caught up
+    self.safety.mads_heartbeat_check()
+    self.assertTrue(self.safety.get_controls_allowed_lateral(), "check right after the re-enable press must not drop lateral")
+
+    self.safety.set_heartbeat_engaged_mads(True)
+    for _ in range(5):
+      self.safety.mads_heartbeat_check()
+    self.assertTrue(self.safety.get_controls_allowed_lateral())
+
   def test_lfa_on_off_on_keeps_lateral(self):
     """on -> off -> on within the heartbeat window ends with lateral allowed and the device enabled."""
     self._engage_lateral_with_button()
