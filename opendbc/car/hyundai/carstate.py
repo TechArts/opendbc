@@ -17,7 +17,7 @@ from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP, HyundaiSafetyF
 ButtonType = structs.CarState.ButtonEvent.Type
 
 PREV_BUTTON_SAMPLES = 8
-MAIN_PRESS_FRAMES = 50  # 0.5 s at 100 Hz: a main press and the camera's main change this close belong together
+MAIN_PAIR_FRAMES = 50  # 0.5 s at 100 Hz: a main press and the camera's main change this close belong together
 CLUSTER_SAMPLE_RATE = 20  # frames
 STANDSTILL_THRESHOLD = 12 * 0.03125
 
@@ -43,7 +43,7 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
     self.main_button_enable = False
     self.main_qualified = False
     self.camera_main = False
-    self.main_press_age = self.camera_rise_age = MAIN_PRESS_FRAMES + 1
+    self.main_press_age = self.camera_rise_age = MAIN_PAIR_FRAMES + 1
 
     self.gear_msg_canfd = "ACCELERATOR" if CP.flags & HyundaiFlags.EV else \
                           "GEAR_ALT" if CP.flags & HyundaiFlags.CANFD_ALT_GEARS else \
@@ -89,7 +89,7 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
 
   def update_camera_main(self, camera_main: bool | None, main_pressed: bool, cancel_pressed: bool = False) -> bool:
     """The camera's own MainMode_ACC (readable even while the panda blocks its SCC_CONTROL) is the car's availability of main cruise. Returns the
-    engage request, mirroring the panda: a rising edge of it with a main press within MAIN_PRESS_FRAMES (either order), single use. A press the
+    engage request, mirroring the panda: a rising edge of it with a main press within MAIN_PAIR_FRAMES (either order), single use. A press the
     camera ignores (e.g. brake held at low speed), a camera change without a press, and a pairing pending when CANCEL is pressed engage nothing.
     main_qualified is the driver-qualified main state (the panda's acc_main_on): SET/RES only enable while it holds."""
     if camera_main is None:
@@ -97,18 +97,18 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
     rising = camera_main and not self.camera_main
     falling = self.camera_main and not camera_main
     self.camera_main = camera_main
-    self.main_press_age = 0 if (main_pressed and not cancel_pressed) else min(self.main_press_age + 1, MAIN_PRESS_FRAMES + 1)
-    self.camera_rise_age = 0 if rising else min(self.camera_rise_age + 1, MAIN_PRESS_FRAMES + 1)
+    self.main_press_age = 0 if (main_pressed and not cancel_pressed) else min(self.main_press_age + 1, MAIN_PAIR_FRAMES + 1)
+    self.camera_rise_age = 0 if rising else min(self.camera_rise_age + 1, MAIN_PAIR_FRAMES + 1)
     if cancel_pressed or falling:
-      self.main_press_age = self.camera_rise_age = MAIN_PRESS_FRAMES + 1
+      self.main_press_age = self.camera_rise_age = MAIN_PAIR_FRAMES + 1
     if falling:
       self.main_qualified = False
 
-    engage = camera_main and ((rising and self.main_press_age <= MAIN_PRESS_FRAMES) or
-                              (main_pressed and not cancel_pressed and self.camera_rise_age <= MAIN_PRESS_FRAMES))
+    engage = camera_main and ((rising and self.main_press_age <= MAIN_PAIR_FRAMES) or
+                              (main_pressed and not cancel_pressed and self.camera_rise_age <= MAIN_PAIR_FRAMES))
     if engage:
       self.main_qualified = True
-      self.main_press_age = self.camera_rise_age = MAIN_PRESS_FRAMES + 1  # single use
+      self.main_press_age = self.camera_rise_age = MAIN_PAIR_FRAMES + 1  # single use
     return engage
 
   def update_button_enable(self, buttonEvents: list[structs.CarState.ButtonEvent]):

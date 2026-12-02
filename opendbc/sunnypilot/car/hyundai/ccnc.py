@@ -11,6 +11,7 @@ from opendbc.car import DT_CTRL, structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.common.filter_simple import FirstOrderFilter
 from opendbc.car.crc import CRC8J1850, mk_crc8_fun
+from opendbc.car.hyundai.carstate import MAIN_PAIR_FRAMES
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.values import HyundaiFlags, Buttons
 from opendbc.sunnypilot.car.hyundai.carstate_ext import ccnc_lfa_steering
@@ -21,13 +22,13 @@ from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP, HyundaiSafetyF
 cruise_buttons_checksum = mk_crc8_fun(CRC8J1850, init_crc=0x97, xor_out=0x97)  # mk_crc8_fun xors init with xor_out: register starts at 0
 
 CANCEL_BUTTON_DELAY_FRAMES = 10  # 100 ms
-MAIN_PRESS_FRAMES = 12  # 120 ms
+MAIN_PRESS_FRAMES = 12  # 120 ms: the short MAIN pulse (not carstate's MAIN_PAIR_FRAMES engage window)
 LONG_MAIN_LIMITER_WAIT_FRAMES = 15  # 150 ms: the engine's limiter shows 50 ms after a long MAIN; none by then: no limiter comes
-LONG_MAIN_TIMEOUT_FRAMES = 35  # 350 ms: the camera's main must still rise inside the 0.5 s main-press engage window (carstate, panda)
+LONG_MAIN_TIMEOUT_FRAMES = MAIN_PAIR_FRAMES - 15  # 350 ms: the camera's main must still rise inside the main-press engage window (carstate, panda)
 LONG_MAIN_SHOW_FRAMES = 20  # after the camera's short MAIN starts, the car is shown main on until the camera's own main rises, at most this long
 LONG_MAIN_LIMITER_OFF_FRAMES = 2  # 20 ms: a short MAIN 6 ms after the limiter's first off frame was dropped, 10-19 ms after worked
 LONG_MAIN_RETRY_FRAMES = 18  # camera's main still off this long after the short MAIN (it answered in 14-43 ms over 35 presses): one more
-LONG_MAIN_RETRY_LAST_FRAME = 40  # no retry starting later: the camera's main must still rise inside the 0.5 s main-press engage window
+LONG_MAIN_RETRY_LAST_FRAME = MAIN_PAIR_FRAMES - 10  # no retry starting later: the camera's main must still rise inside the main-press engage window
 OVERRIDE_BLINK_FRAMES = 100
 OVERRIDE_BLINK_ON_FRAMES = 60
 STOP_DISTANCE_BP = [0.0, 5.0]  # m/s
