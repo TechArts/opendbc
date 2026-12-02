@@ -83,9 +83,10 @@ class _CI:
 
 def make_interface(params, fp, alpha_long):
   """(CP, CP_SP, CarInterface) of the current code for a recorded fingerprint and recorded params (as card builds them)."""
-  from opendbc.sunnypilot.car.interfaces import _initialize_custom_longitudinal_tuning
+  from opendbc.sunnypilot.car.interfaces import _initialize_custom_longitudinal_tuning, _initialize_hyundai_steering
   cp, cp_sp = car_params(alpha_long=alpha_long, fingerprint=fp)
   _initialize_custom_longitudinal_tuning(_CI, cp, cp_sp, params)
+  _initialize_hyundai_steering(cp, cp_sp, params)
   return cp, cp_sp, CarInterface(cp, cp_sp)
 
 

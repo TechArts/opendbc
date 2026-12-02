@@ -6,7 +6,7 @@ from opendbc.car.hyundai.steer_feel import steer_feel_blend
 from opendbc.car.hyundai.tests.gv70 import car_params
 from opendbc.car.hyundai.values import CAR, HyundaiFlags
 from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP
-from opendbc.sunnypilot.car.interfaces import _initialize_custom_longitudinal_tuning
+from opendbc.sunnypilot.car.interfaces import _initialize_hyundai_steering
 
 
 def settle(torque, v_ego, blend, all_speeds=False, curve_hold=None):
@@ -16,17 +16,11 @@ def settle(torque, v_ego, blend, all_speeds=False, curve_hold=None):
   return gain
 
 
-class _CI:
-  @staticmethod
-  def get_longitudinal_tuning_sp(CP, CP_SP):
-    return CP_SP
-
-
 class TestSteerFeel(unittest.TestCase):
   # the real CarParams from the fingerprint, so the gate sees the flags the car gets (the CAN FD GV70 has no SEND_LFA)
   def _params(self, setting, candidate=CAR.GENESIS_GV70_2ND_GEN, lfa_alt=True, curve_hold=False):
     CP, CP_SP = car_params(candidate, lfa_alt=lfa_alt)
-    _initialize_custom_longitudinal_tuning(_CI, CP, CP_SP, {"HyundaiSteerFeel": str(setting), "HyundaiCurveHold": str(int(curve_hold))})
+    _initialize_hyundai_steering(CP, CP_SP, {"HyundaiSteerFeel": str(setting), "HyundaiCurveHold": str(int(curve_hold))})
     return CP, CP_SP
 
   def test_param_selects_blend(self):
@@ -119,7 +113,7 @@ class TestSteerFeel(unittest.TestCase):
     def fill(params, brand="hyundai"):
       CP_SP = structs.CarParamsSP()
       CP = structs.CarParams(brand=brand, carFingerprint=CAR.GENESIS_GV70_2ND_GEN, flags=int(HyundaiFlags.SEND_LFA))
-      _initialize_custom_longitudinal_tuning(_CI, CP, CP_SP, params)
+      _initialize_hyundai_steering(CP, CP_SP, params)
       return CP_SP
 
     defaults = fill({})
