@@ -27,10 +27,6 @@ enum {
 // press near it (either order) enters controls; a camera main change without a press, or a press the camera ignores, enters nothing.
 // State: safety.hyundai_main_press_*, safety.hyundai_camera_main_*
 static const uint32_t HYUNDAI_MAIN_PRESS_WINDOW_US = 500000U;
-static void hyundai_common_main_pair(void);
-
-// main-button engage: the pause key (CANCEL) is a pause/resume toggle like the stock cruise. A press that starts with controls off and main on
-// resumes controls on its release (like RES); a press that starts with controls on only exits them (safety.hyundai_cancel_resume_armed)
 
 static void hyundai_common_init(uint16_t param) {
   const uint16_t HYUNDAI_PARAM_EV_GAS = 1;
@@ -62,7 +58,6 @@ static void hyundai_common_init(uint16_t param) {
   safety.hyundai_acc_main_on_tx = false;
   safety.hyundai_acc_main_on_mismatches = 0U;
   safety_setup.hyundai_long_main_button_engage = false;
-  safety_setup.mads_main_off_keeps_lateral = false;
 
 #ifdef ALLOW_DEBUG
   const uint16_t HYUNDAI_PARAM_LONGITUDINAL = 4;
@@ -86,6 +81,18 @@ static void hyundai_common_cruise_state_check(const bool cruise_engaged) {
   }
   safety.cruise_engaged_prev = cruise_engaged;
 }
+
+// main-button engage: the camera's raw MainMode_ACC is only an availability input. acc_main_on (what MADS and the SET/RES / pause-key rules see)
+// is the driver-qualified main state: it turns on when a camera main rise pairs with a driver main press and off when the camera's main falls
+static void hyundai_common_main_pair(void) {
+  safety.acc_main_on = true;
+  enter_controls();
+  safety.hyundai_main_press_valid = false;  // single use: neither token can pair again
+  safety.hyundai_camera_main_rise_valid = false;
+}
+
+// main-button engage: the pause key (CANCEL) is a pause/resume toggle like the stock cruise. A press that starts with controls off and main on
+// resumes controls on its release (like RES); a press that starts with controls on only exits them (safety.hyundai_cancel_resume_armed)
 
 // main-button engage: a pause-key resume request lives only for one uninterrupted hold. A brake press, a main change (off, or off and on again) or a
 // lag fault (safety_rx_checks_invalid) while the key is down cancels it: the release then only pauses, the driver has to start a new press. A lost
@@ -161,15 +168,6 @@ static void hyundai_common_cruise_buttons_check(const uint8_t cruise_button, con
     safety.cruise_button_prev = cruise_button;
     safety.hyundai_main_button_prev = main_button;
   }
-}
-
-// main-button engage: the camera's raw MainMode_ACC is only an availability input. acc_main_on (what MADS and the SET/RES / pause-key rules see)
-// is the driver-qualified main state: it turns on when a camera main rise pairs with a driver main press and off when the camera's main falls
-static void hyundai_common_main_pair(void) {
-  safety.acc_main_on = true;
-  enter_controls();
-  safety.hyundai_main_press_valid = false;  // single use: neither token can pair again
-  safety.hyundai_camera_main_rise_valid = false;
 }
 
 static void hyundai_common_camera_main_update(const bool camera_main) {

@@ -335,9 +335,6 @@ static void hyundai_canfd_rx_hook(const CANPacket_t *msg) {
   hyundai_common_reset_acc_main_on_mismatches();
 }
 
-// LFA_ALT on CCNC: the camera needs an MDPS (0xEA) at all times, so the car's real one is forwarded until openpilot
-// sends its own copy (safety.hyundai_canfd_mdps_tx); from then on only openpilot's copy reaches the camera
-
 static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
   const TorqueSteeringLimits HYUNDAI_CANFD_TORQUE_STEERING_LIMITS = {
     .max_torque = 270,
@@ -510,6 +507,8 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
   return tx;
 }
 
+// LFA_ALT on CCNC: the camera needs an MDPS (0xEA) at all times, so the car's real one is forwarded until openpilot
+// sends its own copy (safety.hyundai_canfd_mdps_tx); from then on only openpilot's copy reaches the camera
 static bool hyundai_canfd_fwd_hook(int bus_num, int addr) {
   bool block = false;
   if (safety_setup.hyundai_canfd_handback) {
