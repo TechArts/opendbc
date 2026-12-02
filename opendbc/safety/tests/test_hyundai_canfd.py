@@ -937,6 +937,8 @@ class TestHyundaiCanfdLongMainButtonEngage(unittest.TestCase):
     self.safety = libsafety_py.libsafety
 
   def tearDown(self):
+    self.assertFalse(self.safety.safety_redundancy_fault)
+    self.assertEqual(common.state_buffer("safety_a")[:], common.state_buffer("safety_b")[:])
     self.safety.set_current_safety_param_sp(0)
 
   def _init(self, param=None, param_sp=None, toggleable=True):
@@ -1443,6 +1445,8 @@ class TestHyundaiCanfdCameraHandback(unittest.TestCase):
     self.safety = libsafety_py.libsafety
 
   def tearDown(self):
+    self.assertFalse(self.safety.safety_redundancy_fault)
+    self.assertEqual(common.state_buffer("safety_a")[:], common.state_buffer("safety_b")[:])
     self.safety.set_current_safety_param_sp(0)
 
   def _init(self, flag=True, base=None, base_sp=None, mdps_copy=True):
@@ -2251,9 +2255,11 @@ class TestHyundaiCanfdCameraHandback(unittest.TestCase):
 
 
 class TestHyundaiCanfdCameraHandbackLong(TestHyundaiCanfdCameraHandback):
-  """The same with openpilot longitudinal: 0x1A0 stays upstream's static block, the lateral hand-back does not depend on it."""
+  """The same with openpilot longitudinal, as the car runs it (hand-back with main-button engage): 0x1A0 stays upstream's static block, the
+  lateral hand-back does not depend on it."""
 
   LONG = True
+  BASE_SP = TestHyundaiCanfdCameraHandback.BASE_SP | HyundaiSafetyFlagsSP.MAIN_BUTTON_ENGAGE
 
 
 if __name__ == "__main__":
