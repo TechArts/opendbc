@@ -8,7 +8,7 @@ from opendbc.car.hyundai.handback import CameraHandback, CounterFollower, LkaWin
                                           LFA_PRESS_BLINK_FRAMES
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.interface import CarInterface
-from opendbc.car.hyundai.tests.gv70 import DBC_NAME, dbc_defaults, gv70_controller
+from opendbc.car.hyundai.tests.gv70 import DBC_NAME, dbc_defaults, gv70_controller, start_panda, stop_panda
 from opendbc.car.hyundai.values import CAR
 from opendbc.sunnypilot.car.hyundai.carstate_ext import CAMERA_STALE_FRAMES
 from opendbc.sunnypilot.car.hyundai.ccnc import CcncCarController
@@ -403,11 +403,8 @@ class TestLateralSenderWithPanda(unittest.TestCase):
     from opendbc.safety.tests.libsafety import libsafety_py
     self.libsafety_py = libsafety_py
     self.spacker = CANPackerSafety("hyundai_canfd_generated")
-    self.safety = libsafety_py.libsafety
     self.cp, self.cp_sp, self.cc, self.cs = gv70_controller()
-    self.safety.set_current_safety_param_sp(self.cp_sp.safetyParam)
-    self.safety.set_safety_hooks(structs.CarParams.SafetyModel.hyundaiCanfd, int(self.cp.safetyConfigs[-1].safetyParam))
-    self.safety.init_tests()
+    self.safety = start_panda(self.cp, self.cp_sp)
     self.cs.mdps = {"MDPS_ADASAciActvSta_Lv2": 1}
     self.cs.lfa_alt = {"COUNTER": 100, "ADAS_ActvACILvl2Sta": 1}
     self.cs.cruise_info = {"COUNTER": 50, "ACC_ObjDist": 0, "ACC_ObjRelSpd": 0}
@@ -421,7 +418,7 @@ class TestLateralSenderWithPanda(unittest.TestCase):
     self._panda_icon = 0
 
   def tearDown(self):
-    self.safety.set_current_safety_param_sp(0)
+    stop_panda(self)
 
   def _cycle(self, icon, ind, steer_req, lat_active, enabled, camera_first, icon_between=None):
     """One 10 ms cycle: the camera's status reaches the panda, the controller sends (0xCB, then its MDPS copy), the panda decides; the camera's 0xCB
@@ -546,8 +543,7 @@ class TestSelectiveLkaDropoutWithPanda(unittest.TestCase):
   controller stayed silent ~0.6 s while the panda blocked the camera again after 0.5 s: ~10 cycles with no 0xCB sender."""
 
   def tearDown(self):
-    from opendbc.safety.tests.libsafety import libsafety_py
-    libsafety_py.libsafety.set_current_safety_param_sp(0)
+    stop_panda(self)
 
   def test_no_gap_when_only_0x12a_stops(self):
     from opendbc.safety.tests.common import CANPackerSafety
@@ -555,9 +551,7 @@ class TestSelectiveLkaDropoutWithPanda(unittest.TestCase):
     from opendbc.sunnypilot.car.hyundai.lfa_alt import create_lfa_alt
     cp, cp_sp, cc, cs = gv70_controller()
     safety, spacker, camera = libsafety_py.libsafety, CANPackerSafety(DBC_NAME), CANPacker(DBC_NAME)
-    safety.set_current_safety_param_sp(cp_sp.safetyParam)
-    safety.set_safety_hooks(structs.CarParams.SafetyModel.hyundaiCanfd, int(cp.safetyConfigs[-1].safetyParam))
-    safety.init_tests()
+    safety = start_panda(cp, cp_sp)
     cs.out = structs.CarState()
     parsers = cs.get_can_parsers(cp, cp_sp)
     drop_us = 3_000_000

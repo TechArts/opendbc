@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from opendbc.car import structs
 from opendbc.car.hyundai.panda_angle import PandaAngleCheck
 from opendbc.car.hyundai.takeover import TakeoverFilter, ENTER_FRAMES, RESUME_FRAMES, FAULT_FRAMES, GUARD_FRAMES, CONVERGE_DEG, CONVERGE_FREE_DEG
-from opendbc.car.hyundai.tests.gv70 import car_params, dbc_defaults, gv70_controller
+from opendbc.car.hyundai.tests.gv70 import car_params, dbc_defaults, gv70_controller, start_panda, stop_panda
 from opendbc.car.vehicle_model import VehicleModel, calc_slip_factor
 from opendbc.sunnypilot.car.hyundai.values import HyundaiAngleSteeringModel, HyundaiFlagsSP, HyundaiSafetyFlagsSP
 
@@ -642,13 +642,11 @@ class TestBlockedResumeRoute39(unittest.TestCase):
     self.t = 0
 
   def tearDown(self):
-    self.safety.set_current_safety_param_sp(0)
+    stop_panda(self)
 
   def _start_safety(self):
     """The panda in the controller's own configuration (SP flags with the angle model id, and the car's param), lateral allowed."""
-    self.safety.set_current_safety_param_sp(self.cc.CP_SP.safetyParam)
-    self.safety.set_safety_hooks(structs.CarParams.SafetyModel.hyundaiCanfd, int(self.cc.CP.safetyConfigs[-1].safetyParam))
-    self.safety.init_tests()
+    self.safety = start_panda(self.cc.CP, self.cc.CP_SP)
     self.safety.set_controls_allowed(True)
     self.safety.set_controls_allowed_lateral(True)
 
@@ -1318,17 +1316,14 @@ class TestNudgeResumeRoute55(unittest.TestCase):
     from opendbc.safety.tests.libsafety import libsafety_py
     self.libsafety_py = libsafety_py
     self.packer = CANPackerSafety("hyundai_canfd_generated")
-    self.safety = libsafety_py.libsafety
     self.cc, self.cs = _carcontroller(150, curve_hold=True)
     self.assertTrue(self.cc.CP_SP.safetyParam & HyundaiSafetyFlagsSP.CAMERA_HANDBACK)
-    self.safety.set_current_safety_param_sp(self.cc.CP_SP.safetyParam)
-    self.safety.set_safety_hooks(structs.CarParams.SafetyModel.hyundaiCanfd, int(self.cc.CP.safetyConfigs[-1].safetyParam))
-    self.safety.init_tests()
+    self.safety = start_panda(self.cc.CP, self.cc.CP_SP)
     self.safety.set_controls_allowed_lateral(True)
     self.t = 0
 
   def tearDown(self):
-    self.safety.set_current_safety_param_sp(0)
+    stop_panda(self)
 
   def _cycle(self, wheel, model, torque, ind, camera_first):
     """One 10 ms cycle: the camera's status, the speed and the wheel reach the panda, the controller sends, the panda decides (the camera's 0xCB on the
@@ -1427,17 +1422,14 @@ class TestPandaAngleCheck(unittest.TestCase):
     from opendbc.safety.tests.libsafety import libsafety_py
     self.libsafety_py = libsafety_py
     self.packer = CANPackerSafety("hyundai_canfd_generated")
-    self.safety = libsafety_py.libsafety
     cp, cp_sp = car_params()
-    self.safety.set_current_safety_param_sp(cp_sp.safetyParam)
-    self.safety.set_safety_hooks(structs.CarParams.SafetyModel.hyundaiCanfd, int(cp.safetyConfigs[-1].safetyParam))
-    self.safety.init_tests()
+    self.safety = start_panda(cp, cp_sp)
     self.safety.set_controls_allowed(True)
     self.safety.set_controls_allowed_lateral(True)
     self.t = 0
 
   def tearDown(self):
-    self.safety.set_current_safety_param_sp(0)
+    stop_panda(self)
 
   def test_mirror_model_is_the_panda_model_of_the_platform(self):
     """The mirror's slip factor, steer ratio and wheelbase are the GV70 row of the panda's table (angle model 11)."""

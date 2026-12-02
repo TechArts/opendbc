@@ -7,7 +7,7 @@ import unittest
 
 from opendbc.can import CANPacker, CANParser
 from opendbc.car import structs
-from opendbc.car.hyundai.tests.gv70 import DBC_NAME, dbc_defaults as _defaults, gv70_controller
+from opendbc.car.hyundai.tests.gv70 import DBC_NAME, dbc_defaults as _defaults, gv70_controller, start_panda, stop_panda
 from opendbc.safety.tests.common import CANPackerSafety
 from opendbc.safety.tests.libsafety import libsafety_py
 from opendbc.sunnypilot.car.hyundai.ccnc import CcncCarController
@@ -25,10 +25,7 @@ class TestMainEngageLoop(unittest.TestCase):
     self.cs.msg_161, self.cs.msg_162 = _defaults("CCNC_0x161"), _defaults("CCNC_0x162")
     self.cs.cruise_buttons_msg = _defaults("CRUISE_BUTTONS")
 
-    self.safety = libsafety_py.libsafety
-    self.safety.set_current_safety_param_sp(self.cp_sp.safetyParam)
-    self.safety.set_safety_hooks(structs.CarParams.SafetyModel.hyundaiCanfd, self.cp.safetyConfigs[-1].safetyParam)
-    self.safety.init_tests()
+    self.safety = start_panda(self.cp, self.cp_sp)
     self.safety.set_timer(0)
     self.packer = CANPackerSafety(DBC_NAME)
     self.packer_car = CANPacker(DBC_NAME)
@@ -41,7 +38,7 @@ class TestMainEngageLoop(unittest.TestCase):
     self.sent_main_pulses = 0
 
   def tearDown(self):
-    self.safety.set_current_safety_param_sp(0)
+    stop_panda(self)
 
   def _camera_sends_main(self):
     self.safety.safety_rx_hook(self.packer.make_can_msg_safety("SCC_CONTROL", 2, {"MainMode_ACC": int(self.cam_main)}))
