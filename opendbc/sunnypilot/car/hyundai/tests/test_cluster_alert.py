@@ -31,10 +31,10 @@ def stock_frames(**overrides):
   return msg_161, msg_162
 
 
-def run_ccnc(msg_161, msg_162, cluster_alert, long_control=False):
+def run_ccnc(msg_161, msg_162, cluster_alert, long_control=False, break_chime_tail=False):
   out_161 = ccnc.create_ccnc_0x161(FakePacker(), FakeCAN(), 0, msg_161, False, False, False, long_control, False, False,
                                    structs.CarControl.HUDControl(), 0, 0.0, False, False, cluster_alert,
-                                   out=structs.CarState(), cc=structs.CarControl())[1]
+                                   out=structs.CarState(), cc=structs.CarControl(), break_chime_tail=break_chime_tail)[1]
   out_162 = ccnc.create_ccnc_0x162(FakePacker(), FakeCAN(), msg_162, False, long_control, False, False, False, 0.0, msg_161, cluster_alert)[1]
   return out_161, out_162
 
@@ -74,6 +74,16 @@ class TestCcncClusterAlert(unittest.TestCase):
     # hands-on-wheel text lives in ALERTS_2 and is not a collision alert
     out_161, _ = run_ccnc(*stock_frames(ALERTS_2=1), ClusterAlert.red)
     self.assertEqual((out_161["ALERTS_2"], out_161["ALERTS_3"]), (1, 18))
+
+  def test_break_chime_muted_only_in_its_tail(self):
+    # "Consider taking a break": text and chime always; its chime keeps sounding ~30 s after the text, muted in that tail only
+    out_161, _ = run_ccnc(*stock_frames(ALERTS_2=5, SOUNDS_2=3), ClusterAlert.none)
+    self.assertEqual((out_161["ALERTS_2"], out_161["SOUNDS_2"]), (0, 0))
+    out_161, _ = run_ccnc(*stock_frames(SOUNDS_2=3), ClusterAlert.none, break_chime_tail=True)
+    self.assertEqual(out_161["SOUNDS_2"], 0)
+    # the car's own "Leading vehicle is driving away" keeps its chime outside the tail
+    out_161, _ = run_ccnc(*stock_frames(ALERTS_5=11, SOUNDS_2=2), ClusterAlert.none)
+    self.assertEqual((out_161["ALERTS_5"], out_161["SOUNDS_2"]), (11, 2))
 
   def test_faults_untouched(self):
     for alert in (ClusterAlert.red, ClusterAlert.green):
