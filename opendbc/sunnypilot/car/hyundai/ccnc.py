@@ -121,10 +121,11 @@ def lateral_dash(lat_active, hud_control, out, msg_1b5, cc) -> dict:
 
 # ALERTS_2 values that are collision / emergency alerts in the CCNC_0x161 value table
 CCNC_COLLISION_ALERTS_2 = (7, 8, 9, 14, 21)
+ALERTS_5_LEAD_DEPARTING = 11  # "Leading vehicle is driving away": the camera's Leading Vehicle Departure Alert (and our cluster cue)
 # cluster text/chime pairs for the red/green-light cues: (alert field, text, sound field, chime)
 CCNC_CLUSTER_ALERTS = {
   "red": ("ALERTS_3", 18, "SOUNDS_3", 5),     # "Check surroundings" + single chime
-  "green": ("ALERTS_5", 11, "SOUNDS_2", 2),   # "Leading vehicle is driving away" + single chime
+  "green": ("ALERTS_5", ALERTS_5_LEAD_DEPARTING, "SOUNDS_2", 2),   # "Leading vehicle is driving away" + single chime
 }
 
 
@@ -179,6 +180,10 @@ def create_ccnc_0x161(packer, CAN, frame, msg_161, enabled, lat_active, paused, 
     })
 
   if long_enabled:
+    # the camera's own lead-departure alert does not know openpilot drives the speed: it comes ~3 s into openpilot's own launch
+    # (routes f5 67:58.2, 10c 19:24.4, 19:52.4). A convenience alert, not a fault: hidden only while openpilot is engaged.
+    if enabled and values["ALERTS_5"] == ALERTS_5_LEAD_DEPARTING:
+      values["ALERTS_5"] = 0
     override_blink = gas_override and frame % OVERRIDE_BLINK_FRAMES < OVERRIDE_BLINK_ON_FRAMES
     long_active = enabled and not gas_override
     hud_state = 2 if long_active else (3 if override_blink else 0) if enabled else 1 if main_cruise_enabled else 0
