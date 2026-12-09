@@ -31,6 +31,8 @@ LONG_MAIN_RETRY_FRAMES = 18  # camera's main still off this long after the short
 LONG_MAIN_RETRY_LAST_FRAME = MAIN_PAIR_FRAMES - 10  # no retry starting later: the camera's main must still rise inside the main-press engage window
 OVERRIDE_BLINK_FRAMES = 100
 OVERRIDE_BLINK_ON_FRAMES = 60
+ALERTS_2_TAKE_A_BREAK = 5  # "Consider taking a break"
+BREAK_CHIME_TAIL_FRAMES = 4000  # 40 s: its chime outlasts the text by about 30 s, with ALERTS_2 already 0
 STOP_DISTANCE_BP = [0.0, 5.0]  # m/s
 STOP_DISTANCE_V = [3.5, 6.0]  # m
 T_FOLLOW = {1: 1.25, 2: 1.45, 3: 1.75}  # s
@@ -157,11 +159,12 @@ def create_ccnc_mdps(packer, CAN, mdps, lfa_alt=None):
 
 def create_ccnc_0x161(packer, CAN, frame, msg_161, enabled, lat_active, paused, long_enabled, main_cruise_enabled, gas_override,
                       hud_control, set_speed, v_ego, lead_visible, show_distance_bars, cluster_alert=None, passthrough_lat=False, camera_lfa_on=False,
-                      *, out, cc, msg_1b5=None):
+                      *, out, cc, msg_1b5=None, break_chime_tail=False):
   """passthrough_lat: openpilot does not own the lateral axis this frame (the car's own lane-keeping nudge steers), so the camera's own dash fields for it
   are kept as received. camera_lfa_on: the car's own LFA is on but cannot steer (openpilot steering is off and the panda blocks its lane centering): its
   icon is shown grey, never green, while openpilot's lateral state is off. out: CarState (blind spots, speed, steering angle) and cc: CarControl
-  (openpilot's lane change) for the lane-change picture; msg_1b5: the camera's lane positions."""
+  (openpilot's lane change) for the lane-change picture; msg_1b5: the camera's lane positions. break_chime_tail: "Consider taking a break" showed
+  within BREAK_CHIME_TAIL_FRAMES."""
   values = msg_161.copy()
 
   if not passthrough_lat:
@@ -172,8 +175,10 @@ def create_ccnc_0x161(packer, CAN, frame, msg_161, enabled, lat_active, paused, 
                      "CENTERLINE": 0, "LCA_LEFT_ICON": LCA_HIDDEN, "LCA_RIGHT_ICON": LCA_HIDDEN})
   values["DAW_ICON"] = 0
 
-  # suppress consider taking a break and its chime
-  if values["ALERTS_2"] == 5:
+  # suppress consider taking a break and its chime, which outlasts the alert by ~30 s with ALERTS_2 0. GV70 fork: the chime only in that tail
+  # (upstream mutes SOUNDS_2 whenever ALERTS_2 is 0), so a stock chime without ALERTS_2 text still sounds: "Leading vehicle is driving away"
+  # is ALERTS_5 11 + SOUNDS_2 2
+  if values["ALERTS_2"] == ALERTS_2_TAKE_A_BREAK or (values["ALERTS_2"] == 0 and break_chime_tail):
     values.update({
       "ALERTS_2": 0,
       "SOUNDS_2": 0,
@@ -371,6 +376,7 @@ class CcncCarController:
     self.distance_bar_frame = None
     self.main_button_engage = bool(CP_SP.safetyParam & HyundaiSafetyFlagsSP.MAIN_BUTTON_ENGAGE)
     self.long_main = LongMain()
+    self.break_alert_frame = None  # the last frame the camera showed "Consider taking a break"
 
   def create_alt_button_msgs(self, CS, CC):
     can_sends = []
@@ -448,12 +454,16 @@ class CcncCarController:
       # the camera's own lateral fields while its nudge steers and openpilot's lateral axis is off, a grey wheel while its (blocked) LFA is on
       passthrough_lat = not self.send_lat and not lat_active and not paused
       camera_lfa_on = bool(self.handback and self.handback.lka_window.lfa_on)
+      if CS.msg_161["ALERTS_2"] == ALERTS_2_TAKE_A_BREAK:
+        self.break_alert_frame = self.frame
+      break_chime_tail = self.break_alert_frame is not None and self.frame - self.break_alert_frame < BREAK_CHIME_TAIL_FRAMES
 
       can_sends.append(create_ccnc_0x161(self.packer, self.CAN, self.frame, CS.msg_161, long_enabled_icons, lat_active, paused,
                                          self.CP.openpilotLongitudinalControl, self.main_shown(CS), CC.cruiseControl.override,
                                          CC.hudControl, set_speed, CS.out.vEgo, self.lead_visible,
                                          self.distance_bar_frame is not None and self.frame - self.distance_bar_frame < 400, self.cluster_alert,
-                                         passthrough_lat, camera_lfa_on, out=CS.out, cc=CC, msg_1b5=CS.msg_1b5))
+                                         passthrough_lat, camera_lfa_on, out=CS.out, cc=CC, msg_1b5=CS.msg_1b5,
+                                         break_chime_tail=break_chime_tail))
       can_sends.append(create_ccnc_0x162(self.packer, self.CAN, CS.msg_162, long_enabled_icons, self.CP.openpilotLongitudinalControl,
                                          self.main_shown(CS), CC.cruiseControl.override, self.lead_visible,
                                          self.lead_distance_filter.x, CS.msg_161, self.cluster_alert))
