@@ -174,9 +174,9 @@ def create_ccnc_0x161(packer, CAN, frame, msg_161, enabled, lat_active, paused, 
                      "CENTERLINE": 0, "LCA_LEFT_ICON": LCA_HIDDEN, "LCA_RIGHT_ICON": LCA_HIDDEN})
   values["DAW_ICON"] = 0
 
-  # suppress consider taking a break and its chime, which outlasts the alert by ~30 s with ALERTS_2 0. GV70 fork: the chime only in that tail
-  # (upstream mutes SOUNDS_2 whenever ALERTS_2 is 0), so a stock chime without ALERTS_2 text still sounds: "Leading vehicle is driving away"
-  # is ALERTS_5 11 + SOUNDS_2 2
+  # suppress consider taking a break and its chime, which outlasts the alert by ~30 s with ALERTS_2 0. GV70 fork: the ALERTS_2 0 chime only in
+  # the BREAK_CHIME_TAIL_FRAMES after the alert (upstream mutes SOUNDS_2 whenever ALERTS_2 is 0), so outside that window a stock chime
+  # without ALERTS_2 text still sounds, e.g. "Leading vehicle is driving away" (ALERTS_5 11 + SOUNDS_2 2)
   if values["ALERTS_2"] == ALERTS_2_TAKE_A_BREAK or (values["ALERTS_2"] == 0 and break_chime_tail):
     values.update({
       "ALERTS_2": 0,
