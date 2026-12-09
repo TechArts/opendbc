@@ -123,10 +123,11 @@ def lateral_dash(lat_active, hud_control, out, msg_1b5, cc) -> dict:
 CCNC_COLLISION_ALERTS_2 = (7, 8, 9, 14, 21)
 ALERTS_2_TAKE_A_BREAK = 5  # "Consider taking a break": cleared with its chime on every frame we send
 ALERTS_5_LEAD_DEPARTING = 11  # "Leading vehicle is driving away": the camera's Leading Vehicle Departure Alert (and our cluster cue)
+SOUNDS_2_SINGLE_CHIME = 2
 # cluster text/chime pairs for the red/green-light cues: (alert field, text, sound field, chime)
 CCNC_CLUSTER_ALERTS = {
   "red": ("ALERTS_3", 18, "SOUNDS_3", 5),     # "Check surroundings" + single chime
-  "green": ("ALERTS_5", ALERTS_5_LEAD_DEPARTING, "SOUNDS_2", 2),   # "Leading vehicle is driving away" + single chime
+  "green": ("ALERTS_5", ALERTS_5_LEAD_DEPARTING, "SOUNDS_2", SOUNDS_2_SINGLE_CHIME),   # "Leading vehicle is driving away" + single chime
 }
 
 
@@ -144,9 +145,11 @@ def cluster_alert_free(stock_161, cluster_alert) -> bool:
 def lead_departure_hidden(msg_161, enabled, long_enabled) -> tuple[bool, bool]:
   """(text hidden, chime muted) of the camera's own lead-departure alert in its frame msg_161. It does not know openpilot drives the speed: it
   comes ~3 s into openpilot's own launch (routes f5 67:58.2, 10c 19:24.4, 19:52.4). A convenience alert, not a fault: hidden only while
-  openpilot long is engaged. Its SOUNDS_2 is muted too unless a collision / emergency alert (ALERTS_1, ALERTS_2) owns it."""
+  openpilot long is engaged. It set no sound in 11 of 11 logged onsets (LeadDepartAnalyst); a single chime with it (SOUNDS_2 2) is muted
+  too, unless a collision / emergency alert (ALERTS_1, ALERTS_2) owns it. Any other SOUNDS_2 is not its own: kept."""
   hidden = bool(long_enabled and enabled) and msg_161["ALERTS_5"] == ALERTS_5_LEAD_DEPARTING
-  muted = hidden and msg_161["ALERTS_1"] == 0 and msg_161["ALERTS_2"] in (0, ALERTS_2_TAKE_A_BREAK)
+  muted = (hidden and msg_161["SOUNDS_2"] == SOUNDS_2_SINGLE_CHIME and msg_161["ALERTS_1"] == 0 and
+           msg_161["ALERTS_2"] in (0, ALERTS_2_TAKE_A_BREAK))
   return hidden, muted
 
 

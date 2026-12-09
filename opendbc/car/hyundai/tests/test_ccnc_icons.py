@@ -91,6 +91,9 @@ class TestDashStates(unittest.TestCase):
     self.assertEqual(self._icons(enabled=True)["SOUNDS_2"], 2)
     self.cs.msg_161 = dict(_defaults("CCNC_0x161"), ALERTS_5=11, ALERTS_1=11, SOUNDS_2=2)  # emergency braking graphic: kept
     self.assertEqual(self._icons(enabled=True)["SOUNDS_2"], 2)
+    # the camera's lead-departure alert set no sound in 11/11 logs (R1 2026-12-09): only the single chime is muted, any other SOUNDS_2 kept
+    self.cs.msg_161 = dict(_defaults("CCNC_0x161"), ALERTS_5=11, SOUNDS_2=3)
+    self.assertEqual(self._icons(enabled=True)["SOUNDS_2"], 3)
 
   def test_our_green_cue_shows_and_vibrates_over_a_hidden_camera_lead_departure(self):
     # R1 2026-12-09 F1: one cue decision for both frames, so the 0x162 vibration comes with the 0x161 text and chime
