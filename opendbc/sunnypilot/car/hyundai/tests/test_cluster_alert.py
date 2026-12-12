@@ -25,7 +25,7 @@ CLUSTER_FIELDS_161 = [f"ALERTS_{i}" for i in range(1, 6)] + [f"SOUNDS_{i}" for i
 
 def stock_frames(**overrides):
   msg_161 = {"ALERTS_1": 0, "ALERTS_2": 0, "ALERTS_3": 0, "ALERTS_4": 0, "ALERTS_5": 0, "SOUNDS_1": 0, "SOUNDS_2": 0, "SOUNDS_3": 0,
-             "SOUNDS_4": 0, "LFA_ICON": 0}
+             "SOUNDS_4": 0, "LFA_ICON": 0, "HDA_ICON": 0}
   msg_162 = {"VIBRATE": 0, **FAULT_VALUES}
   msg_161.update(overrides)
   return msg_161, msg_162

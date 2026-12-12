@@ -180,30 +180,71 @@ def create_ccnc_mdps(packer, CAN, mdps, lfa_alt=None):
   return packer.make_can_msg("MDPS", CAN.CAM, values)
 
 
-def create_ccnc_0x161(packer, CAN, frame, msg_161, enabled, lat_active, paused, long_enabled, main_cruise_enabled, gas_override,
-                      hud_control, set_speed, v_ego, lead_visible, show_distance_bars, cue=None, passthrough_lat=False, camera_lfa_on=False,
-                      *, out, cc, msg_1b5=None, break_chime_tail=False):
-  """msg_161: camera_frame, the camera's frame less the lead-departure alert we hide. cue: the red/green-light cue to show (cluster_cue,
+UPSTREAM_LATERAL_161 = ("LKA_ICON", "LFA_ICON", "LANELINE_LEFT", "LANELINE_RIGHT", "CENTERLINE", "LCA_LEFT_ICON", "LCA_RIGHT_ICON")
+
+
+def gv70_0x161(values, msg_161, enabled, lat_active, paused, long_enabled, main_cruise_enabled, hud_control, show_distance_bars, cue=None,
+               passthrough_lat=False, camera_lfa_on=False, *, out, cc, msg_1b5=None, break_chime_tail=False) -> None:
+  """Our edits of the 0x161 frame upstream's create_ccnc_0x161 built (values, from msg_161), in place, as its last step.
+  msg_161: camera_frame, the camera's frame less the lead-departure alert we hide. cue: the red/green-light cue to show (cluster_cue,
   which also decides the 0x162 vibration). passthrough_lat: openpilot does not own the lateral axis this frame (the car's own lane-keeping
   nudge steers), so the camera's own dash fields for it are kept as received.
   camera_lfa_on: the car's own LFA is on but cannot steer (openpilot steering is off and the panda blocks its lane centering): its icon is
   shown grey, never green, while openpilot's lateral state is off. out: CarState (blind spots, speed, steering angle) and cc: CarControl
   (openpilot's lane change) for the lane-change picture; msg_1b5: the camera's lane positions. break_chime_tail: "Consider taking a break"
   showed within BREAK_CHIME_TAIL_FRAMES."""
+  if passthrough_lat:
+    values.update({k: msg_161[k] for k in UPSTREAM_LATERAL_161})
+  elif lat_active or paused:
+    values.update(lateral_dash(lat_active, hud_control, out, msg_1b5, cc))
+  else:
+    values.update({"LKA_ICON": 3, "LFA_ICON": 1 if camera_lfa_on else 0, "LANELINE_LEFT": LANELINE_GRAY, "LANELINE_RIGHT": LANELINE_GRAY,
+                   "CENTERLINE": 0, "LCA_LEFT_ICON": LCA_HIDDEN, "LCA_RIGHT_ICON": LCA_HIDDEN})
+
+  # upstream mutes SOUNDS_2 whenever ALERTS_2 is 0 ("Consider taking a break" and its chime, which outlasts the alert by ~30 s with ALERTS_2
+  # 0): only in the BREAK_CHIME_TAIL_FRAMES after the alert here, so outside that window a stock chime without ALERTS_2 text still sounds,
+  # e.g. "Leading vehicle is driving away" (ALERTS_5 11 + SOUNDS_2 2)
+  if msg_161["ALERTS_2"] == 0 and not break_chime_tail:
+    values["SOUNDS_2"] = msg_161["SOUNDS_2"]
+
+  if long_enabled:
+    # the camera's pop-up shows its own gap (it reaches 4 and drifts from the 3 personalities), never openpilot's: replaced by ours, also
+    # with main on
+    alerts_3 = msg_161["ALERTS_3"]
+    if ALERTS_3_DISTANCE_1 <= alerts_3 <= ALERTS_3_DISTANCE_4:
+      alerts_3 = 0
+    if (enabled or main_cruise_enabled) and show_distance_bars and not alerts_3:
+      alerts_3 = ALERTS_3_DISTANCE_1 - 1 + hud_control.leadDistanceBars
+    values.update({
+      "ALERTS_3": alerts_3,
+      "DISTANCE": hud_control.leadDistanceBars if enabled or main_cruise_enabled else 0,
+      "HDA_ICON": msg_161["HDA_ICON"],  # the camera's own
+    })
+
+  # last, after the suppressions above
+  if cue in CCNC_CLUSTER_ALERTS:
+    alert_field, alert, sound_field, sound = CCNC_CLUSTER_ALERTS[cue]
+    values.update({alert_field: alert, sound_field: sound})
+
+
+def create_ccnc_0x161(packer, CAN, frame, msg_161, enabled, lat_active, paused, long_enabled, main_cruise_enabled, gas_override,
+                      hud_control, set_speed, v_ego, lead_visible, show_distance_bars, cue=None, passthrough_lat=False, camera_lfa_on=False,
+                      *, out, cc, msg_1b5=None, break_chime_tail=False):
   values = msg_161.copy()
 
-  if not passthrough_lat:
-    if lat_active or paused:
-      values.update(lateral_dash(lat_active, hud_control, out, msg_1b5, cc))
-    else:
-      values.update({"LKA_ICON": 3, "LFA_ICON": 1 if camera_lfa_on else 0, "LANELINE_LEFT": LANELINE_GRAY, "LANELINE_RIGHT": LANELINE_GRAY,
-                     "CENTERLINE": 0, "LCA_LEFT_ICON": LCA_HIDDEN, "LCA_RIGHT_ICON": LCA_HIDDEN})
-  values["DAW_ICON"] = 0
+  values.update({
+    "LKA_ICON": 4 if lat_active else 3,
+    "LFA_ICON": 2 if lat_active else 1 if paused else 0,
+    "LANELINE_LEFT": 6 if lat_active else 0,
+    "LANELINE_RIGHT": 6 if lat_active else 0,
+    "CENTERLINE": 1 if lat_active else 0,
+    "LCA_LEFT_ICON": 2 if lat_active else 0,
+    "LCA_RIGHT_ICON": 2 if lat_active else 0,
+    "DAW_ICON": 0,
+  })
 
-  # suppress consider taking a break and its chime, which outlasts the alert by ~30 s with ALERTS_2 0. GV70 fork: the ALERTS_2 0 chime only in
-  # the BREAK_CHIME_TAIL_FRAMES after the alert (upstream mutes SOUNDS_2 whenever ALERTS_2 is 0), so outside that window a stock chime
-  # without ALERTS_2 text still sounds, e.g. "Leading vehicle is driving away" (ALERTS_5 11 + SOUNDS_2 2)
-  if values["ALERTS_2"] == ALERTS_2_TAKE_A_BREAK or (values["ALERTS_2"] == 0 and break_chime_tail):
+  # suppress consider taking a break and its chime, which outlasts the alert by ~30 s with ALERTS_2 0
+  if values["ALERTS_2"] in (0, 5):
     values.update({
       "ALERTS_2": 0,
       "SOUNDS_2": 0,
@@ -219,31 +260,26 @@ def create_ccnc_0x161(packer, CAN, frame, msg_161, enabled, lat_active, paused, 
     stop_distance = float(np.interp(v_ego, STOP_DISTANCE_BP, STOP_DISTANCE_V))
     target_distance = min(TARGET_DISTANCE_MAX, max(0.0, t_follow * v_ego + stop_distance))
 
-    # the camera's pop-up shows its own gap (it reaches 4 and drifts from the 3 personalities), never openpilot's: replaced by ours
-    if ALERTS_3_DISTANCE_1 <= values["ALERTS_3"] <= ALERTS_3_DISTANCE_4:
-      values["ALERTS_3"] = 0
-    if (enabled or main_cruise_enabled) and show_distance_bars and not values["ALERTS_3"]:
-      values["ALERTS_3"] = ALERTS_3_DISTANCE_1 - 1 + hud_control.leadDistanceBars
+    if enabled and show_distance_bars and not values["ALERTS_3"]:
+      values["ALERTS_3"] = 6 + hud_control.leadDistanceBars
 
     values.update({
       "SETSPEED": hud_state,
       "SETSPEED_HUD": hud_state,
       "SETSPEED_SPEED": set_speed if main_cruise_enabled else 255,
-      "DISTANCE": hud_control.leadDistanceBars if enabled or main_cruise_enabled else 0,
+      "DISTANCE": hud_control.leadDistanceBars if enabled else 4 if main_cruise_enabled else 0,
       "DISTANCE_SPACING": spacing_state,
       "DISTANCE_LEAD": (2 if long_active else 1 if main_cruise_enabled else 0) if lead_visible else 0,
       "DISTANCE_CAR": 2 if enabled else 1 if main_cruise_enabled else 0,
+      "HDA_ICON": hud_state,
       "SLA_ICON": 0,
       "NAV_ICON": 0,
       "TARGET": spacing_state,
       "TARGET_DISTANCE": target_distance if enabled else TARGET_DISTANCE_MAX,
     })
 
-  # last, after the suppressions above
-  if cue in CCNC_CLUSTER_ALERTS:
-    alert_field, alert, sound_field, sound = CCNC_CLUSTER_ALERTS[cue]
-    values.update({alert_field: alert, sound_field: sound})
-
+  gv70_0x161(values, msg_161, enabled, lat_active, paused, long_enabled, main_cruise_enabled, hud_control, show_distance_bars, cue,
+             passthrough_lat, camera_lfa_on, out=out, cc=cc, msg_1b5=msg_1b5, break_chime_tail=break_chime_tail)
   return packer.make_can_msg("CCNC_0x161", CAN.ECAN, values)
 
 
