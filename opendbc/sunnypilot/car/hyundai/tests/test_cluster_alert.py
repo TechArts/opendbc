@@ -142,6 +142,24 @@ class TestCcncClusterAlert(unittest.TestCase):
     self.assertEqual((parser.vl["CCNC_0x161"]["ALERTS_5"], parser.vl["CCNC_0x161"]["SOUNDS_2"]), (11, 2))
 
 
+class TestFork0x161(unittest.TestCase):
+  # fork_0x161 runs after upstream's create_ccnc_0x161 body: lateral_dash must set every lateral field upstream sets (or upstream's value
+  # reaches the car) and none of the fields upstream sets later in its body (or the order of the two writers decides)
+  UPSTREAM_LATER_FIELDS = {"DAW_ICON", "ALERTS_2", "SOUNDS_2", "ALERTS_3", "SETSPEED", "SETSPEED_HUD", "SETSPEED_SPEED", "DISTANCE",
+                           "DISTANCE_SPACING", "DISTANCE_LEAD", "DISTANCE_CAR", "HDA_ICON", "SLA_ICON", "NAV_ICON", "TARGET", "TARGET_DISTANCE"}
+
+  def test_lateral_dash_owns_exactly_the_lateral_fields(self):
+    msg_1b5 = {"Info_LftLnPosVal": -1.5, "Info_RtLnPosVal": 1.9, "Info_LftLnQualSta": 2, "Info_RtLnQualSta": 3}
+    for lat_active in (True, False):
+      for blinker in (False, True):
+        for v_ego in (0.0, 12.0):
+          cc, out = structs.CarControl(), structs.CarState()
+          cc.leftBlinker, out.vEgo = blinker, v_ego
+          keys = set(ccnc.lateral_dash(lat_active, structs.CarControl.HUDControl(), out, msg_1b5, cc))
+          self.assertLessEqual(set(ccnc.UPSTREAM_LATERAL_161), keys, (lat_active, blinker, v_ego))
+          self.assertFalse(keys & self.UPSTREAM_LATER_FIELDS, (lat_active, blinker, v_ego))
+
+
 class TestClusterAlertLatch(unittest.TestCase):
   @staticmethod
   def cc_sp(alert):

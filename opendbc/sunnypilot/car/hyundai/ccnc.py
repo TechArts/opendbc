@@ -180,12 +180,15 @@ def create_ccnc_mdps(packer, CAN, mdps, lfa_alt=None):
   return packer.make_can_msg("MDPS", CAN.CAM, values)
 
 
+# the lateral fields upstream's create_ccnc_0x161 sets: fork_0x161 sets every one of them again (lateral_dash, the grey dash, or the
+# camera's own with passthrough_lat), so none of upstream's lateral values reaches the car
 UPSTREAM_LATERAL_161 = ("LKA_ICON", "LFA_ICON", "LANELINE_LEFT", "LANELINE_RIGHT", "CENTERLINE", "LCA_LEFT_ICON", "LCA_RIGHT_ICON")
 
 
-def gv70_0x161(values, msg_161, enabled, lat_active, paused, long_enabled, main_cruise_enabled, hud_control, show_distance_bars, cue=None,
+def fork_0x161(values, msg_161, enabled, lat_active, paused, long_enabled, main_cruise_enabled, hud_control, show_distance_bars, cue=None,
                passthrough_lat=False, camera_lfa_on=False, *, out, cc, msg_1b5=None, break_chime_tail=False) -> None:
-  """Our edits of the 0x161 frame upstream's create_ccnc_0x161 built (values, from msg_161), in place, as its last step.
+  """The fork's edits of the 0x161 frame upstream's create_ccnc_0x161 built (values, from msg_161), in place, as its last step: every CCNC
+  car with openpilot's 0x161 (update_ccnc), not only the GV70.
   msg_161: camera_frame, the camera's frame less the lead-departure alert we hide. cue: the red/green-light cue to show (cluster_cue,
   which also decides the 0x162 vibration). passthrough_lat: openpilot does not own the lateral axis this frame (the car's own lane-keeping
   nudge steers), so the camera's own dash fields for it are kept as received.
@@ -230,6 +233,7 @@ def gv70_0x161(values, msg_161, enabled, lat_active, paused, long_enabled, main_
 def create_ccnc_0x161(packer, CAN, frame, msg_161, enabled, lat_active, paused, long_enabled, main_cruise_enabled, gas_override,
                       hud_control, set_speed, v_ego, lead_visible, show_distance_bars, cue=None, passthrough_lat=False, camera_lfa_on=False,
                       *, out, cc, msg_1b5=None, break_chime_tail=False):
+  """Upstream's frame, then fork_0x161. msg_161 must be camera_frame's (the lead-departure alert we hide already taken out)."""
   values = msg_161.copy()
 
   values.update({
@@ -278,7 +282,7 @@ def create_ccnc_0x161(packer, CAN, frame, msg_161, enabled, lat_active, paused, 
       "TARGET_DISTANCE": target_distance if enabled else TARGET_DISTANCE_MAX,
     })
 
-  gv70_0x161(values, msg_161, enabled, lat_active, paused, long_enabled, main_cruise_enabled, hud_control, show_distance_bars, cue,
+  fork_0x161(values, msg_161, enabled, lat_active, paused, long_enabled, main_cruise_enabled, hud_control, show_distance_bars, cue,
              passthrough_lat, camera_lfa_on, out=out, cc=cc, msg_1b5=msg_1b5, break_chime_tail=break_chime_tail)
   return packer.make_can_msg("CCNC_0x161", CAN.ECAN, values)
 
