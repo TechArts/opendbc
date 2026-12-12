@@ -32,9 +32,11 @@ def stock_frames(**overrides):
 
 
 def run_ccnc(msg_161, msg_162, cluster_alert, long_control=False, enabled=False, break_chime_tail=False):
-  """The 0x161 / 0x162 frames as CcncCarController.update_ccnc builds them: one cue decision (cluster_cue) for both."""
-  cue = ccnc.cluster_cue(msg_161, enabled, long_control, cluster_alert)
-  out_161 = ccnc.create_ccnc_0x161(FakePacker(), FakeCAN(), 0, msg_161, enabled, False, False, long_control, False, False,
+  """The 0x161 / 0x162 frames as CcncCarController.update_ccnc builds them: one camera frame (camera_frame) and one cue decision (cluster_cue)
+  for both."""
+  stock_161 = ccnc.camera_frame(msg_161, enabled, long_control)
+  cue = ccnc.cluster_cue(stock_161, cluster_alert)
+  out_161 = ccnc.create_ccnc_0x161(FakePacker(), FakeCAN(), 0, stock_161, enabled, False, False, long_control, False, False,
                                    structs.CarControl.HUDControl(), 0, 0.0, False, False, cue,
                                    out=structs.CarState(), cc=structs.CarControl(), break_chime_tail=break_chime_tail)[1]
   out_162 = ccnc.create_ccnc_0x162(FakePacker(), FakeCAN(), msg_162, enabled, long_control, False, False, False, 0.0, cue)[1]

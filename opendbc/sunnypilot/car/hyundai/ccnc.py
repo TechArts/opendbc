@@ -154,12 +154,16 @@ def lead_departure_hidden(msg_161, enabled, long_enabled) -> tuple[bool, bool]:
   return hidden, muted
 
 
-def cluster_cue(msg_161, enabled, long_enabled, cluster_alert):
-  """The red/green-light cue this frame's 0x161 shows and its 0x162 vibrates for, or None. Decided once, on the camera's frame less the
-  lead-departure alert we hide (lead_departure_hidden), so any other stock warning wins."""
+def camera_frame(msg_161, enabled, long_enabled):
+  """The camera's frame msg_161 less the lead-departure alert we hide (lead_departure_hidden): what our 0x161 starts from and our cue yields
+  to (cluster_cue), so any other stock warning wins."""
   hidden, muted = lead_departure_hidden(msg_161, enabled, long_enabled)
-  stock = dict(msg_161, ALERTS_5=0, SOUNDS_2=0 if muted else msg_161["SOUNDS_2"]) if hidden else msg_161
-  return cluster_alert if cluster_alert_free(stock, cluster_alert) else None
+  return dict(msg_161, ALERTS_5=0, SOUNDS_2=0 if muted else msg_161["SOUNDS_2"]) if hidden else msg_161
+
+
+def cluster_cue(stock_161, cluster_alert):
+  """The red/green-light cue this frame's 0x161 shows and its 0x162 vibrates for, or None. Decided once, on camera_frame."""
+  return cluster_alert if cluster_alert_free(stock_161, cluster_alert) else None
 
 
 def create_ccnc_mdps(packer, CAN, mdps, lfa_alt=None):
@@ -179,8 +183,9 @@ def create_ccnc_mdps(packer, CAN, mdps, lfa_alt=None):
 def create_ccnc_0x161(packer, CAN, frame, msg_161, enabled, lat_active, paused, long_enabled, main_cruise_enabled, gas_override,
                       hud_control, set_speed, v_ego, lead_visible, show_distance_bars, cue=None, passthrough_lat=False, camera_lfa_on=False,
                       *, out, cc, msg_1b5=None, break_chime_tail=False):
-  """cue: the red/green-light cue to show (cluster_cue, which also decides the 0x162 vibration). passthrough_lat: openpilot does not own the
-  lateral axis this frame (the car's own lane-keeping nudge steers), so the camera's own dash fields for it are kept as received.
+  """msg_161: camera_frame, the camera's frame less the lead-departure alert we hide. cue: the red/green-light cue to show (cluster_cue,
+  which also decides the 0x162 vibration). passthrough_lat: openpilot does not own the lateral axis this frame (the car's own lane-keeping
+  nudge steers), so the camera's own dash fields for it are kept as received.
   camera_lfa_on: the car's own LFA is on but cannot steer (openpilot steering is off and the panda blocks its lane centering): its icon is
   shown grey, never green, while openpilot's lateral state is off. out: CarState (blind spots, speed, steering angle) and cc: CarControl
   (openpilot's lane change) for the lane-change picture; msg_1b5: the camera's lane positions. break_chime_tail: "Consider taking a break"
@@ -205,11 +210,6 @@ def create_ccnc_0x161(packer, CAN, frame, msg_161, enabled, lat_active, paused, 
     })
 
   if long_enabled:
-    hidden, muted = lead_departure_hidden(msg_161, enabled, long_enabled)
-    if hidden:
-      values["ALERTS_5"] = 0
-    if muted:
-      values["SOUNDS_2"] = 0
     override_blink = gas_override and frame % OVERRIDE_BLINK_FRAMES < OVERRIDE_BLINK_ON_FRAMES
     long_active = enabled and not gas_override
     hud_state = 2 if long_active else (3 if override_blink else 0) if enabled else 1 if main_cruise_enabled else 0
@@ -477,8 +477,9 @@ class CcncCarController:
         self.break_alert_frame = self.frame
       break_chime_tail = self.break_alert_frame is not None and self.frame - self.break_alert_frame < BREAK_CHIME_TAIL_FRAMES
 
-      cue = cluster_cue(CS.msg_161, long_enabled_icons, self.CP.openpilotLongitudinalControl, self.cluster_alert)
-      can_sends.append(create_ccnc_0x161(self.packer, self.CAN, self.frame, CS.msg_161, long_enabled_icons, lat_active, paused,
+      stock_161 = camera_frame(CS.msg_161, long_enabled_icons, self.CP.openpilotLongitudinalControl)
+      cue = cluster_cue(stock_161, self.cluster_alert)
+      can_sends.append(create_ccnc_0x161(self.packer, self.CAN, self.frame, stock_161, long_enabled_icons, lat_active, paused,
                                          self.CP.openpilotLongitudinalControl, self.main_shown(CS), CC.cruiseControl.override,
                                          CC.hudControl, set_speed, CS.out.vEgo, self.lead_visible,
                                          self.distance_bar_frame is not None and self.frame - self.distance_bar_frame < 400, cue,
