@@ -193,6 +193,7 @@ typedef struct {
   const unsigned int max_counter : 8; // maximum value of the counter, nonzero exactly when the counter is checked
   const bool ignore_quality_flag : 1; // true if quality flag check is skipped
   const bool ignore_frequency_check : 1; // true if the 10Hz minimum is skipped, lag threshold scales with frequency
+  const bool optional : 1;            // the message may be absent: it is only read in the rx hook, a lag never disables controls
 } CanMsgCheck;
 
 // dynamic state of an RX check, reset on safety mode init
@@ -282,6 +283,12 @@ typedef struct {
   struct sample_t meas;          // last 6 steer curvatures
 } CurvatureSteeringState;
 
+// an event less than some age ago; cleared once it expires, so an old timestamp never looks recent again after the timer wraps
+typedef struct {
+  bool seen;
+  uint32_t ts;
+} TimedMark;
+
 typedef struct {
   // This can be set by the safety hooks
   bool controls_allowed;
@@ -367,6 +374,21 @@ typedef struct {
   // Hyundai CAN FD LFA_ALT: openpilot sent its own MDPS copy to the camera, see modes/hyundai_canfd.h
   bool hyundai_canfd_mdps_tx;
 
+  // Hyundai CAN FD lateral hand-back (CAMERA_HANDBACK), see modes/hyundai_canfd.h
+  bool hyundai_canfd_hb_cam_icon_zero;        // camera 0x161 LFA_ICON is 0 now
+  uint32_t hyundai_canfd_hb_cam_icon_zero_ts; // since when
+  uint32_t hyundai_canfd_hb_cam_icon_ts;      // when the last camera 0x161 arrived (stale or missing: no window)
+  bool hyundai_canfd_hb_cam_icon_settled;     // the icon has been 0 for HYUNDAI_CANFD_HB_LKA_ICON_SETTLE_US: latched, never compared across a timer wrap
+  TimedMark hyundai_canfd_hb_cam_lka;         // a camera 0x12A with LKA_SysIndReq 3 less than HYUNDAI_CANFD_HB_LKA_HOLD_US ago
+  TimedMark hyundai_canfd_hb_op_steer;        // openpilot sent an accepted ACTIVE 0xCB less than HYUNDAI_CANFD_HB_OP_IDLE_US ago
+  uint8_t hyundai_canfd_hb_lat_state;         // HYUNDAI_CANFD_HB_LAT_*
+  uint32_t hyundai_canfd_hb_lat_ts;           // OURS / TO_CAM / TO_OURS: when the state started; CAM: the camera's last forwarded 0xCB
+  bool hyundai_canfd_hb_op_cb_since_cam;      // our 0xCB reached the car since the camera's last 0xCB decision, less than
+  uint32_t hyundai_canfd_hb_op_cb_ts;         // HYUNDAI_CANFD_HB_LAT_CYCLE_US ago: the camera's frame now would be a second sender
+  TimedMark hyundai_canfd_hb_real_mdps;       // the real MDPS (bus 0 -> 2) / our MDPS copy (bus 2) reached the camera less than
+  TimedMark hyundai_canfd_hb_op_mdps;         // HYUNDAI_CANFD_HB_MDPS_SAME_CYCLE_US ago: the other one must not follow in the same cycle
+  bool hyundai_canfd_hb_ours_hold;            // after the slot came back to openpilot, no switch to the camera for HYUNDAI_CANFD_HB_LAT_HOLD_US
+
   // MADS, see sunnypilot/mads.h
   ButtonState mads_button_press;
   MADSState m_mads_state;
@@ -440,6 +462,7 @@ typedef struct {
   bool hyundai_canfd_lfa_alt_steer;
   uint8_t hyundai_canfd_angle_model_id;
   bool hyundai_long_main_button_engage;  // the camera's main state engages openpilot longitudinal (set by the CAN FD init)
+  bool hyundai_canfd_handback;           // lateral hand-back: the camera's lane-keeping nudge passes while openpilot is not steering
 
   bool mads_main_off_keeps_lateral;  // acc_main falling edge does not end lateral (set by the brand mode init)
 

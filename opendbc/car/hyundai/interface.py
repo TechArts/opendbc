@@ -241,6 +241,8 @@ class CarInterface(CarInterfaceBase):
         # camera SCC with openpilot longitudinal: the camera's main state engages openpilot cruise (same conditions as the panda)
         if stock_cp.openpilotLongitudinalControl:
           ret.safetyParam |= HyundaiSafetyFlagsSP.MAIN_BUTTON_ENGAGE
+        # the car's own lane-keeping nudge passes while openpilot is not steering (panda CAMERA_HANDBACK); the camera's 0xCB / MDPS are otherwise blocked
+        ret.safetyParam |= HyundaiSafetyFlagsSP.CAMERA_HANDBACK
 
     if ret.flags & HyundaiFlagsSP.CCNC and lka_steering:
       # this needs to be figured out for ccNC cars with an ADAS Driving ECU

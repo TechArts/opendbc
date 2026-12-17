@@ -237,6 +237,8 @@ class CcncCarController:
   cancel_counter: int
 
   def __init__(self, CP, CP_SP):
+    self.handback = None  # CameraHandback on the GV70 (CAMERA_HANDBACK), set by the car controller
+    self.send_lat = True  # openpilot sends the lateral frames (0xCB, MDPS copy) this frame, False while the camera's nudge steers
     self.ccnc_lfa_steering = ccnc_lfa_steering(CP, CP_SP)
     self.lfa_alt_steering = bool(CP_SP.flags & HyundaiFlagsSP.CANFD_LFA_ALT_STEER)
     self.ccnc_lka_alt_buttons = bool(CP_SP.flags & HyundaiFlagsSP.CCNC and CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG and
@@ -287,7 +289,7 @@ class CcncCarController:
       return can_sends
 
     # no MDPS copy until a real MDPS frame has been received; the panda forwards the real one until our first copy
-    if CS.mdps:
+    if CS.mdps and self.send_lat:
       can_sends.append(create_ccnc_mdps(self.packer, self.CAN, CS.mdps, CS.lfa_alt if self.lfa_alt_steering else None))
 
     if self.CP.openpilotLongitudinalControl:
