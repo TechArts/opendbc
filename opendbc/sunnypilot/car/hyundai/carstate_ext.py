@@ -14,6 +14,9 @@ from opendbc.car.hyundai.values import HyundaiFlags, CAR
 from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP
 
 
+CAMERA_STALE_FRAMES = 30  # 0.3 s of CarState updates: strictly inside the panda's 0.5 s (HYUNDAI_CANFD_HB_LKA_STALE_US / _HOLD_US)
+
+
 def ccnc_lfa_steering(CP, CP_SP) -> bool:
   """A CCNC car whose camera steers through LFA (no ADAS ECU taking LKAS): the GV70 path of the CCNC messages."""
   return bool(CP_SP.flags & HyundaiFlagsSP.CCNC and not CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG)
@@ -32,10 +35,33 @@ class CarStateExt:
     self.mdps = {}
     self.cruise_buttons_msg = {}
     self.lfa_alt = {}
+    self.speed_limiter_request = False  # the engine's speed limiter (EMS_01_10ms ENG_SldSwSta / ENG_SldFuncSta not 0), False while stale
+    self.speed_limiter_on = False
+    self._camera_seen: dict[str, tuple[int, int]] = {}  # message -> (receive time, updates since it last changed)
 
   @property
   def ccnc_lfa_steering(self) -> bool:
     return ccnc_lfa_steering(self.CP, self.CP_SP)
+
+  def _fresh(self, name: str, ts_nanos: int, new_only: bool = False, stale_frames: int = CAMERA_STALE_FRAMES) -> bool:
+    """True while a message keeps arriving: its receive time moved within the last stale_frames updates (never received: False). For the
+    camera's 0x161 / 0x12A the panda lets the lane-keeping window expire after 0.5 s, so ours must be over strictly before. new_only: True only
+    in the update where the message arrived (an event, for a signal whose hold LkaWindow counts itself: a cached value must not restart that hold)."""
+    last_ts, age = self._camera_seen.get(name, (0, stale_frames + 1))
+    age = 0 if ts_nanos != last_ts else min(age + 1, stale_frames + 1)
+    self._camera_seen[name] = (ts_nanos, age)
+    return ts_nanos != 0 and (age == 0 if new_only else age <= stale_frames)
+
+  def _fresh_msg(self, bus, name: str, ts_sig: str, new_only: bool = False, stale_frames: int = CAMERA_STALE_FRAMES) -> dict | None:
+    """bus.vl[name] while the message keeps arriving (_fresh), else None."""
+    msg = bus.vl[name]  # first: ts_nanos has no entry until vl registers the message
+    return msg if self._fresh(name, bus.ts_nanos[name][ts_sig], new_only, stale_frames) else None
+
+  def update_speed_limiter(self, cp) -> tuple[bool, bool]:
+    """The engine's speed limiter (Manual Speed Limit Assist), which a long MAIN starts on the car side (ccnc.py LongMain): (request, on) from
+    EMS_01_10ms ENG_SldSwSta / ENG_SldFuncSta not 0; both False while the message is stale or never received."""
+    ems = self._fresh_msg(cp, "EMS_01_10ms", "COUNTER")
+    return (False, False) if ems is None else (ems["ENG_SldSwSta"] != 0, ems["ENG_SldFuncSta"] != 0)
 
   def update_speed_limit(self, cp, cp_cam) -> float:
     speed_limit = 0
@@ -112,6 +138,7 @@ class CarStateExt:
       # reading a message adds it to the parser, and one the car doesn't send is never valid
       if not self.CP.flags & HyundaiFlags.CANFD_ALT_BUTTONS:
         self.cruise_buttons_msg = copy.copy(cp.vl["CRUISE_BUTTONS"])
+      self.speed_limiter_request, self.speed_limiter_on = self.update_speed_limiter(cp)
       if self.CP_SP.flags & HyundaiFlagsSP.CANFD_LFA_ALT_STEER:
         self.lfa_alt = copy.copy(cp_cam.vl["LFA_ALT"])
 
@@ -119,3 +146,6 @@ class CarStateExt:
       self.cruise_buttons_msg = copy.copy(cp.vl[self.cruise_btns_msg_canfd])
 
     ret_sp.speedLimit = self.update_speed_limit(cp, cp_cam) * speed_factor
+
+    # GV70 CCNC: a long MAIN is its own bit, held until the release; a short MAIN is a ~0.11 s ADAPTIVE_CRUISE_MAIN_BTN pulse
+    ret_sp.mainCruiseLong = bool(self.cruise_buttons_msg.get("NORMAL_CRUISE_MAIN_BTN", 0))

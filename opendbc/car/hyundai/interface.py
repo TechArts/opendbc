@@ -9,7 +9,7 @@ from opendbc.car.hyundai.carstate import CarState
 from opendbc.car.hyundai.radar_interface import RadarInterface
 
 from opendbc.sunnypilot.car.hyundai.escc import ESCC_MSG
-from opendbc.sunnypilot.car.hyundai.lfa_alt import LFA_ALT_MSG, lfa_alt_steering
+from opendbc.sunnypilot.car.hyundai.lfa_alt import LFA_ALT_MSG, gv70_lfa_alt, lfa_alt_steering
 from opendbc.sunnypilot.car.hyundai.longitudinal.helpers import get_longitudinal_tune
 from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP, HyundaiSafetyFlagsSP, ANGLE_STEERING_MODEL_BY_CAR, encode_angle_model_id
 
@@ -235,6 +235,12 @@ class CarInterface(CarInterfaceBase):
     if lfa_alt_steering(stock_cp, ret, fingerprint, CAN.CAM):
       ret.flags |= HyundaiFlagsSP.CANFD_LFA_ALT_STEER.value
       ret.safetyParam |= HyundaiSafetyFlagsSP.CANFD_LFA_ALT_STEER
+
+    if gv70_lfa_alt(stock_cp, ret):
+      if not stock_cp.flags & HyundaiFlags.CANFD_ALT_BUTTONS:
+        # camera SCC with openpilot longitudinal: the camera's main state engages openpilot cruise (same conditions as the panda)
+        if stock_cp.openpilotLongitudinalControl:
+          ret.safetyParam |= HyundaiSafetyFlagsSP.MAIN_BUTTON_ENGAGE
 
     if ret.flags & HyundaiFlagsSP.CCNC and lka_steering:
       # this needs to be figured out for ccNC cars with an ADAS Driving ECU

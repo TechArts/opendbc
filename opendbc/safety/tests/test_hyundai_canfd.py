@@ -888,5 +888,513 @@ class TestHyundaiCanfdLFASteeringCCNCRadarLong(TestHyundaiCanfdLFASteeringLongBa
   def tearDown(self):
     self.safety.set_current_safety_param_sp(0)
 
+
+class TestHyundaiCanfdLongMainButtonEngage(unittest.TestCase):
+  """CCNC LFA_ALT camera-SCC longitudinal: the camera's own MainMode_ACC (bus 2 0x1A0) is the main cruise state. Its rising edge with a main
+  button press nearby engages openpilot longitudinal, its falling edge disengages. A press the camera ignores or a camera change without a
+  press does nothing."""
+
+  BASE = HyundaiSafetyFlags.CAMERA_SCC | HyundaiSafetyFlags.LONG
+  BASE_SP = HyundaiSafetyFlagsSP.CANFD_ANGLE_STEERING | HyundaiSafetyFlagsSP.CCNC | HyundaiSafetyFlagsSP.CANFD_LFA_ALT_STEER
+  FLAG = HyundaiSafetyFlagsSP.MAIN_BUTTON_ENGAGE
+  SET, RESUME, CANCEL = 2, 1, 4
+
+  def setUp(self):
+    self.packer = common.CANPackerSafety("hyundai_canfd_generated")
+    self.safety = libsafety_py.libsafety
+
+  def tearDown(self):
+    self.assertFalse(self.safety.safety_redundancy_fault)
+    self.assertEqual(common.state_buffer("safety_a")[:], common.state_buffer("safety_b")[:])
+    self.safety.set_current_safety_param_sp(0)
+
+  def _init(self, param=None, param_sp=None, toggleable=True):
+    param = self.BASE if param is None else param
+    param_sp = (self.BASE_SP | self.FLAG) if param_sp is None else param_sp
+    if toggleable:
+      param_sp |= HyundaiSafetyFlagsSP.LONG_MAIN_CRUISE_TOGGLEABLE
+    self.safety.set_current_safety_param_sp(int(param_sp))
+    self.safety.set_safety_hooks(CarParams.SafetyModel.hyundaiCanfd, int(param))
+    self.safety.init_tests()
+    self.safety.set_timer(0)
+    self.cam = False
+
+  def _button(self, buttons=0, main=0, long_main=0):
+    self.safety.safety_rx_hook(self.packer.make_can_msg_safety("CRUISE_BUTTONS", 0, {"CRUISE_BUTTONS": buttons, "ADAPTIVE_CRUISE_MAIN_BTN": main,
+                                                                                      "NORMAL_CRUISE_MAIN_BTN": long_main}))
+
+  def _brake(self, pressed):
+    self.safety.safety_rx_hook(self.packer.make_can_msg_safety("TCS", 0, {"DriverBraking": pressed}))
+
+  def _camera_main(self, on):
+    self.cam = on
+    self.safety.safety_rx_hook(self.packer.make_can_msg_safety("SCC_CONTROL", 2, {"MainMode_ACC": int(on)}))
+
+  def _press_main(self, frames=3, camera=True):
+    """A main press; the camera toggles its main state on the first frame of it (unless it ignores the press)."""
+    for i in range(frames):
+      self._button(main=1)
+      if i == 0 and camera:
+        self._camera_main(not self.cam)
+    self._button(main=0)
+
+  def _tap(self, btn, frames=3):
+    for _ in range(frames):
+      self._button(btn)
+    self._button(0)
+
+  def test_main_press_engages(self):
+    self._init()
+    self._button(main=0)
+    self.assertFalse(self.safety.get_controls_allowed())
+    self._button(main=1)  # a press alone does not change main: only the camera does
+    self.assertFalse(self.safety.get_acc_main_on())
+    self.assertFalse(self.safety.get_controls_allowed())
+    self._camera_main(True)
+    self.assertTrue(self.safety.get_acc_main_on())
+    self.assertTrue(self.safety.get_controls_allowed())
+    self._button(main=0)
+    self.assertTrue(self.safety.get_controls_allowed())
+
+  def test_long_main_press_engages(self):
+    # route 94: a long MAIN sends only NORMAL_CRUISE_MAIN_BTN; with main-button engage it is the driver's MAIN press
+    self._init()
+    self._button(long_main=1)
+    self.assertFalse(self.safety.get_controls_allowed())
+    self._camera_main(True)
+    self.assertTrue(self.safety.get_acc_main_on())
+    self.assertTrue(self.safety.get_controls_allowed())
+
+  def test_long_main_bit_is_no_press_without_main_button_engage(self):
+    self._init(param_sp=self.BASE_SP)
+    self._button(long_main=1)
+    self.assertFalse(self.safety.get_acc_main_on())  # with the flag off bit 21 is no MAIN, so it does not toggle main (review R1 2026-11-25)
+    self._camera_main(True)
+    self.assertFalse(self.safety.get_controls_allowed())
+
+  def test_camera_ignores_press(self):
+    self._init()
+    self._press_main(camera=False)  # e.g. brake held at low speed: the stock car does not engage either
+    self.assertFalse(self.safety.get_acc_main_on())
+    self.assertFalse(self.safety.get_controls_allowed())
+    self.safety.set_timer(100_000_000)
+    self._camera_main(True)  # much later, no press near it
+    self.assertFalse(self.safety.get_acc_main_on())  # raw camera availability is not a driver-qualified main
+    self.assertFalse(self.safety.get_controls_allowed())
+
+  def test_camera_reacts_before_press_is_seen(self):
+    self._init()
+    self._camera_main(True)
+    self.assertFalse(self.safety.get_controls_allowed())
+    self.safety.set_timer(200_000)
+    self._button(main=1)
+    self.assertTrue(self.safety.get_controls_allowed())
+
+  def test_camera_main_without_press_does_not_arm(self):
+    self._init()
+    self._camera_main(True)
+    self.assertFalse(self.safety.get_acc_main_on())
+    self.assertFalse(self.safety.get_controls_allowed_lateral())
+    self.assertFalse(self.safety.get_controls_allowed())
+    self.safety.set_timer(2_000_000)
+    self._button(main=1)  # a press long after: nothing to pair with
+    self._button(main=0)
+    self.assertFalse(self.safety.get_controls_allowed())
+
+  def test_stale_press_does_not_arm(self):
+    self._init()
+    self._button(main=1)
+    self._button(main=0)
+    self.safety.set_timer(2_000_000)
+    self._camera_main(True)
+    self.assertFalse(self.safety.get_controls_allowed())
+
+  def test_camera_main_falling_disengages_and_keeps_lateral(self):
+    self._init()
+    self.safety.set_mads_params(True, False, False)
+    self._press_main()
+    self.assertTrue(self.safety.get_controls_allowed() and self.safety.get_controls_allowed_lateral())
+    self._camera_main(False)  # also without a press (e.g. the car switched ACC off)
+    self.assertFalse(self.safety.get_acc_main_on())
+    self.assertFalse(self.safety.get_controls_allowed())
+    self.assertTrue(self.safety.get_controls_allowed_lateral())
+
+  def test_main_does_not_toggle_by_press_alone(self):
+    self._init()
+    self._press_main(camera=False)
+    self._press_main(camera=False)
+    self.assertFalse(self.safety.get_acc_main_on())
+
+  def test_second_main_press_disengages(self):
+    self._init()
+    self._press_main()
+    self.assertTrue(self.safety.get_controls_allowed())
+    self._press_main()  # camera: main off
+    self.assertFalse(self.safety.get_acc_main_on())
+    self.assertFalse(self.safety.get_controls_allowed())
+    self._press_main()  # and again: engage
+    self.assertTrue(self.safety.get_controls_allowed())
+
+  def test_long_press_is_one_transition(self):
+    self._init()
+    self._press_main(frames=200)
+    self.assertTrue(self.safety.get_controls_allowed())
+    self.assertTrue(self.safety.get_acc_main_on())
+
+  def test_main_press_engages_at_standstill_and_moving(self):
+    for speed in (0, 20):
+      with self.subTest(speed=speed):
+        self._init()
+        self.safety.safety_rx_hook(self.packer.make_can_msg_safety("WHEEL_SPEEDS", 0, {f"WHL_Spd{p}Val": speed * 3.6 for p in ("FL", "FR", "RL", "RR")}))
+        self._press_main()
+        self.assertTrue(self.safety.get_controls_allowed())
+
+  def test_without_flag_main_never_engages(self):
+    self._init(param_sp=self.BASE_SP)
+    self._press_main()
+    self.assertTrue(self.safety.get_acc_main_on())  # main still toggles (MADS)
+    self.assertFalse(self.safety.get_controls_allowed())
+
+  def test_flag_requires_ccnc_lfa_alt_long(self):
+    # the flag alone, without the rest of the config, is ignored
+    full = self.BASE_SP | self.FLAG
+    for param, param_sp in ((self.BASE & ~HyundaiSafetyFlags.LONG, full), (self.BASE & ~HyundaiSafetyFlags.CAMERA_SCC, full),
+                            (self.BASE, full & ~HyundaiSafetyFlagsSP.CCNC), (self.BASE, full & ~HyundaiSafetyFlagsSP.CANFD_LFA_ALT_STEER),
+                            (self.BASE, full & ~HyundaiSafetyFlagsSP.CANFD_ANGLE_STEERING),
+                            (self.BASE | HyundaiSafetyFlags.CANFD_ALT_BUTTONS, full), (self.BASE | HyundaiSafetyFlags.CANFD_LKA_STEER_MSG, full)):
+      with self.subTest(param=int(param), param_sp=int(param_sp)):
+        self._init(param, param_sp)
+        self._press_main()
+        self.assertFalse(self.safety.get_controls_allowed())
+
+  def test_toggleable_flag_irrelevant(self):
+    self._init(toggleable=False)  # the camera, not a toggled flag, is the main state
+    self._press_main()
+    self.assertTrue(self.safety.get_controls_allowed())
+
+  def test_cancel_still_disengages(self):
+    self._init()
+    self._press_main()
+    self.assertTrue(self.safety.get_controls_allowed())
+    self._button(self.CANCEL)
+    self.assertFalse(self.safety.get_controls_allowed())
+    self.assertTrue(self.safety.get_acc_main_on())  # pause: main stays on
+
+  def test_cancel_wins_over_simultaneous_main(self):
+    self._init()
+    self._button(self.CANCEL, main=1)
+    self.assertFalse(self.safety.get_controls_allowed())
+
+  def test_brake_still_disengages(self):
+    self._init()
+    self._press_main()
+    self.assertTrue(self.safety.get_controls_allowed())
+    self._brake(1)
+    self.assertFalse(self.safety.get_controls_allowed())
+
+  def test_set_resume_without_flag_unchanged(self):
+    for btn in (self.SET, self.RESUME):
+      with self.subTest(btn=btn):
+        self._init(param_sp=self.BASE_SP)
+        self._button(btn)
+        self.assertFalse(self.safety.get_controls_allowed())  # engages on release, not press
+        self._button(0)
+        self.assertTrue(self.safety.get_controls_allowed())
+        self.assertFalse(self.safety.get_acc_main_on())
+
+  def test_set_resume_with_main_off_does_not_arm(self):
+    for btn in (self.SET, self.RESUME):
+      with self.subTest(btn=btn):
+        self._init()
+        self._button(btn)
+        self._button(0)
+        self.assertFalse(self.safety.get_acc_main_on())
+        self.assertFalse(self.safety.get_controls_allowed())
+        self._press_main(camera=False)  # camera main still off after an ignored press
+        self._button(btn)
+        self._button(0)
+        self.assertFalse(self.safety.get_controls_allowed())
+
+  def test_set_resume_with_main_on_arms(self):
+    for btn in (self.SET, self.RESUME):
+      with self.subTest(btn=btn):
+        self._init()
+        self._press_main()
+        self._button(self.CANCEL)  # main stays on, controls off
+        self._button(0)
+        self.assertTrue(self.safety.get_acc_main_on())
+        self.assertFalse(self.safety.get_controls_allowed())
+        self._button(btn)
+        self._button(0)
+        self.assertTrue(self.safety.get_controls_allowed())
+
+  def test_set_after_main_off_does_not_rearm(self):
+    self._init()
+    self._press_main()  # engage
+    self._press_main()  # main off
+    self.assertFalse(self.safety.get_controls_allowed())
+    self._button(self.SET)
+    self._button(0)
+    self.assertFalse(self.safety.get_controls_allowed())
+
+  def test_init_resets_flag(self):
+    self._init()
+    self._init(param_sp=self.BASE_SP)
+    self._press_main()
+    self.assertFalse(self.safety.get_controls_allowed())
+
+  def _lateral_on(self, param_sp=None):
+    self._init(param_sp=param_sp)
+    self.safety.set_mads_params(True, False, False)
+    self._press_main()  # main on: also requests lateral
+    self.assertTrue(self.safety.get_controls_allowed_lateral())
+
+  def test_main_off_keeps_lateral_with_flag(self):
+    self._lateral_on()
+    self._press_main()  # second press: main off ends cruise only
+    self.assertFalse(self.safety.get_acc_main_on())
+    self.assertFalse(self.safety.get_controls_allowed())
+    self.assertTrue(self.safety.get_controls_allowed_lateral())
+
+  def test_main_off_drops_lateral_without_flag(self):
+    self._init(param_sp=self.BASE_SP)
+    self.safety.set_mads_params(True, False, False)
+    self._button(main=1)
+    self._button(main=0)
+    self.assertTrue(self.safety.get_controls_allowed_lateral())
+    self._button(main=1)
+    self._button(main=0)
+    self.assertFalse(self.safety.get_controls_allowed_lateral())
+
+  def test_other_lateral_exits_unchanged_with_flag(self):
+    # heartbeat mismatch (sunnypilot ended lateral, e.g. LFA button) still exits after 3 checks
+    self._lateral_on()
+    self.safety.set_heartbeat_engaged_mads(True)
+    for _ in range(5):
+      self.safety.mads_heartbeat_check()
+    self.assertTrue(self.safety.get_controls_allowed_lateral())
+    self.safety.set_heartbeat_engaged_mads(False)
+    for _ in range(3):
+      self.safety.mads_heartbeat_check()
+    self.assertFalse(self.safety.get_controls_allowed_lateral())
+
+  def test_flag_resets_on_init(self):
+    self._lateral_on()
+    self._init(param_sp=self.BASE_SP)
+    self.safety.set_mads_params(True, False, False)
+    self._button(main=1)
+    self._button(main=0)
+    self._button(main=1)
+    self._button(main=0)
+    self.assertFalse(self.safety.get_controls_allowed_lateral())
+
+  def test_openpilot_scc_control_not_part_of_main_state(self):
+    # our own MainMode_ACC in SCC_CONTROL is not compared with the camera's: no desync exit in this config
+    self._init()
+    self.safety.set_mads_params(True, False, False)
+    self._press_main()
+    for _ in range(10):
+      self.safety.safety_tx_hook(self.packer.make_can_msg_safety("SCC_CONTROL", 0, {"MainMode_ACC": 0}))
+    self.assertTrue(self.safety.get_acc_main_on())
+    self.assertEqual(0, self.safety.get_acc_main_on_mismatches())
+
+  def _camera_acc(self, acc_mode, main=1):
+    self.safety.safety_rx_hook(self.packer.make_can_msg_safety("SCC_CONTROL", 2, {"ACCMode": acc_mode, "MainMode_ACC": main}))
+    self.cam = bool(main)
+
+  def _scc_fwd(self):
+    return self.safety.safety_fwd_hook(2, 0x1A0)
+
+  def test_stock_acc_never_reaches_the_car(self):
+    """F21/F23 (stock ACC lock-out): with openpilot longitudinal the camera's 0x1A0 is a statically blocked relay-checked message, so no ACC-active
+    frame of the camera reaches the car in any state: before the engage, after it, on a pause or cancel press, when the camera engages by itself,
+    after a brake or main off. Openpilot's own frames (ACCMode 0 when not engaged) are the only 0x1A0 the car sees."""
+    for param_sp in (None, self.BASE_SP):  # with and without main-button engage
+      with self.subTest(param_sp=param_sp):
+        self._init(param_sp=param_sp)
+        self.assertEqual(-1, self._scc_fwd())
+        self._press_main()
+        self.assertEqual(-1, self._scc_fwd())
+        self._camera_acc(1)
+        self.assertEqual(-1, self._scc_fwd())
+        self._tap(self.CANCEL)
+        self._camera_acc(1)  # the pause key is the camera's resume key too
+        self.assertEqual(-1, self._scc_fwd())
+        self._brake(1)
+        self._camera_acc(2)
+        self.assertEqual(-1, self._scc_fwd())
+        self._camera_acc(4, main=0)
+        self.assertEqual(-1, self._scc_fwd())
+
+  def test_camera_acc_engaging_by_itself_does_not_enter_controls(self):
+    self._init()
+    self._camera_acc(4)  # main on, standby
+    self._camera_acc(1)  # the camera engages without a driver press for openpilot
+    self._camera_acc(1)
+    self.assertFalse(self.safety.get_controls_allowed())
+    self.assertEqual(-1, self._scc_fwd())
+
+  def test_stock_acc_openpilot_off_frames_pass_safety(self):
+    # the replacement frame for the camera's own: ACCMode 0, no acceleration, allowed without controls
+    self._init()
+    self.assertTrue(self.safety.safety_tx_hook(self.packer.make_can_msg_safety("SCC_CONTROL", 0, {"ACCMode": 0, "aReqRaw": 0, "aReqValue": 0})))
+    self.assertFalse(self.safety.safety_tx_hook(self.packer.make_can_msg_safety("SCC_CONTROL", 0, {"ACCMode": 1, "aReqRaw": 1.0, "aReqValue": 1.0})))
+
+  def test_pause_key_is_a_pause_resume_toggle(self):
+    self._init()
+    self._press_main()
+    self._tap(self.CANCEL)  # pause: the release does not resume
+    self.assertFalse(self.safety.get_controls_allowed())
+    self._button(self.CANCEL)
+    self.assertFalse(self.safety.get_controls_allowed())  # resume on release, not on press
+    self._button(0)
+    self.assertTrue(self.safety.get_controls_allowed())
+    self._tap(self.CANCEL)  # and pause again
+    self.assertFalse(self.safety.get_controls_allowed())
+
+  def test_pause_key_does_not_resume_with_main_off(self):
+    self._init()
+    self._tap(self.CANCEL)
+    self.assertFalse(self.safety.get_controls_allowed())
+    self._press_main()
+    self._tap(self.CANCEL)
+    self._button(self.CANCEL)
+    self._camera_main(False)  # main goes off while the key is down
+    self._button(0)
+    self.assertFalse(self.safety.get_controls_allowed())
+
+  def test_pause_key_does_not_resume_on_a_held_brake(self):
+    self._init()
+    self._press_main()
+    self._tap(self.CANCEL)
+    self._brake(1)  # held at standstill: no rising-edge or moving exit after this
+    self._tap(self.CANCEL)
+    self.assertFalse(self.safety.get_controls_allowed())
+    self._brake(0)
+    self._tap(self.CANCEL)
+    self.assertTrue(self.safety.get_controls_allowed())
+
+  def test_pause_key_without_flag_only_cancels(self):
+    self._init(param_sp=self.BASE_SP)
+    self._press_main()  # main toggles (MADS), no engage
+    self.assertTrue(self.safety.get_acc_main_on())
+    self._tap(self.CANCEL)
+    self.assertFalse(self.safety.get_controls_allowed())
+    self._tap(self.CANCEL)
+    self.assertFalse(self.safety.get_controls_allowed())
+
+  def test_pause_key_resume_is_gated_like_the_stock_one(self):
+    # a resume needs the press to have started with controls off: a press that started with controls on only exits
+    self._init()
+    self._press_main()
+    self.assertTrue(self.safety.get_controls_allowed())
+    for _ in range(3):
+      self._button(self.CANCEL)
+    self._button(0)
+    self.assertFalse(self.safety.get_controls_allowed())
+
+  # --- policy: during a pause-key hold any brake press, main change or lag fault disarms the pending resume; the release only pauses
+  def _hold_resume_released(self, interrupt):
+    self._init()
+    self._press_main()
+    self._tap(self.CANCEL)  # paused: main on, controls off
+    self.assertFalse(self.safety.get_controls_allowed())
+    for _ in range(7):
+      self._button(self.CANCEL)
+    interrupt()
+    self._button(0)
+    return self.safety.get_controls_allowed()
+
+  def test_hold_brake_pressed_and_released_disarms(self):
+    def interrupt():
+      self._brake(1)
+      self._brake(0)
+    self.assertFalse(self._hold_resume_released(interrupt))
+    # pause only: a fresh press starts clean
+    for _ in range(3):
+      self._button(self.CANCEL)
+    self._button(0)
+    self.assertTrue(self.safety.get_controls_allowed())
+
+  def test_hold_main_off_then_on_disarms(self):
+    def interrupt():
+      self._camera_main(False)
+      self._camera_main(True)
+    self.assertFalse(self._hold_resume_released(interrupt))
+
+  def test_hold_main_off_disarms(self):
+    self.assertFalse(self._hold_resume_released(lambda: self._camera_main(False)))
+
+  def test_hold_lag_fault_disarms(self):
+    def interrupt():
+      self.safety.set_timer(5_000_000)
+      self.safety.safety_tick()
+    self.assertFalse(self._hold_resume_released(interrupt))
+
+  def test_hold_safety_reinit_disarms(self):
+    # a lost heartbeat re-initializes the safety: the pending resume is gone with it
+    self.assertFalse(self._hold_resume_released(lambda: self._init() or self.safety.set_controls_allowed(False)))
+
+  def test_hold_without_fault_still_resumes(self):
+    self.assertTrue(self._hold_resume_released(lambda: None))
+
+  def test_camera_only_rise_grants_neither_lateral_nor_long(self):
+    # an unsolicited camera MAIN rise (no driver press) is availability only: MADS must not see a main rising edge
+    self._init()
+    self.safety.set_mads_params(True, False, False)
+    self._camera_main(True)
+    self.assertFalse(self.safety.get_acc_main_on())
+    self.assertFalse(self.safety.get_controls_allowed_lateral())
+    self.assertFalse(self.safety.get_controls_allowed())
+    self.safety.set_timer(5_000_000)
+    self._tap(self.SET)  # SET/RES do not arm on a camera main nobody asked for
+    self.assertFalse(self.safety.get_controls_allowed())
+
+  def test_press_then_cancel_before_the_camera_answers(self):
+    self._init()
+    self.safety.set_mads_params(True, False, False)
+    self._button(main=1)
+    self._button(main=0)
+    self._button(self.CANCEL)
+    self._button(0)
+    self.safety.set_timer(200_000)
+    self._camera_main(True)  # the late answer
+    self.assertFalse(self.safety.get_controls_allowed())
+    self.assertFalse(self.safety.get_acc_main_on())
+    self.assertFalse(self.safety.get_controls_allowed_lateral())
+
+  def test_cancel_together_with_main_press_does_not_arm_a_late_answer(self):
+    self._init()
+    self._button(self.CANCEL, main=1)
+    self._button(0)
+    self._camera_main(True)
+    self.assertFalse(self.safety.get_controls_allowed())
+
+  def test_camera_first_pairing_is_single_use(self):
+    self._init()
+    self._camera_main(True)
+    self.safety.set_timer(100_000)
+    self._button(main=1)  # pairs with the camera's rise
+    self.assertTrue(self.safety.get_controls_allowed())
+    self._button(main=0)
+    self._camera_main(False)
+    self.assertFalse(self.safety.get_controls_allowed())
+    self.safety.set_timer(200_000)
+    self._camera_main(True)  # fall and rise inside the window: the same press must not engage again
+    self.assertFalse(self.safety.get_controls_allowed())
+    self.assertFalse(self.safety.get_acc_main_on())
+
+  def test_press_first_pairing_is_single_use(self):
+    self._init()
+    self._button(main=1)
+    self._button(main=0)
+    self._camera_main(True)
+    self.assertTrue(self.safety.get_controls_allowed())
+    self._camera_main(False)
+    self.safety.set_timer(200_000)
+    self._camera_main(True)
+    self.assertFalse(self.safety.get_controls_allowed())
+
+
 if __name__ == "__main__":
   unittest.main()
