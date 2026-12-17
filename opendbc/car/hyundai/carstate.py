@@ -382,6 +382,9 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
         # this message is 50Hz but the ECU frequently stops transmitting for ~0.5s
         ("CRUISE_BUTTONS", 1)
       ]
+    # the head unit's navigation speed limit and the steering-wheel remote (SWRC_01, the programmable wheel button) are optional (not on every
+    # car, not always sent): NaN = no alive or frequency check, so a missing or stale frame never makes canValid false (freshness: carstate_ext)
+    msgs += [("HU_Navi_ISLW_PE", math.nan), ("SWRC_01_200ms", math.nan)]
     if ccnc_lfa_steering(CP, self.CP_SP):
       # the engine's speed-limiter state (EMS_01_10ms, ICE), read only by these cars (carstate_ext update_speed_limiter); same NaN rule
       msgs.append(("EMS_01_10ms", math.nan))
