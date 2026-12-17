@@ -114,6 +114,7 @@ def setup_interfaces(CI, CP: structs.CarParams, CP_SP: structs.CarParamsSP,
   params_dict = {k: v for param in params_list for k, v in param.items()}
 
   _initialize_custom_longitudinal_tuning(CI, CP, CP_SP, params_dict)
+  _initialize_hyundai_steering(CP, CP_SP, params_dict)
   _initialize_coop_steering(CP, CP_SP, params_dict)
   _initialize_tesla_mads_screen_button(CP, CP_SP, params_dict)
   _initialize_radar_tracks(CP, CP_SP, can_recv, can_send)
@@ -133,6 +134,25 @@ def _initialize_custom_longitudinal_tuning(CI, CP: structs.CarParams, CP_SP: str
       CP_SP.flags |= HyundaiFlagsSP.LONG_TUNING_PREDICTIVE.value
 
   _ = CI.get_longitudinal_tuning_sp(CP, CP_SP)
+
+
+def _initialize_hyundai_steering(CP: structs.CarParams, CP_SP: structs.CarParamsSP, params_dict: dict[str, str]) -> None:
+  if CP.brand == 'hyundai':
+    # GV70 LFA_ALT steering feel (experimental): 0 generic curve, 1 halfway to stock, 2 stock camera curve above 6 m/s,
+    # 3 stock camera curve at every speed
+    CP_SP.flags |= {1: HyundaiFlagsSP.STEER_FEEL_HALFWAY.value, 2: HyundaiFlagsSP.STEER_FEEL_STOCK.value,
+                    3: HyundaiFlagsSP.STEER_FEEL_STOCK.value | HyundaiFlagsSP.STEER_FEEL_ALL_SPEEDS.value,
+                    }.get(int(params_dict.get("HyundaiSteerFeel", 0)), 0)
+
+    # GV70 curve-aware takeover and holding gain floor (0 off, 1 on); needs HyundaiTakeoverTorque > 0
+    if int(params_dict.get("HyundaiCurveHold", 0)) == 1:
+      CP_SP.flags |= HyundaiFlagsSP.CURVE_HOLD.value
+
+    # GV70 steering takeover filter (integer units: torque, ms, deg per frame x 10); HyundaiTakeoverTorque 0 turns it off
+    CP_SP.hyundaiTakeoverTorque = int(params_dict.get("HyundaiTakeoverTorque", 0))
+    CP_SP.hyundaiTakeoverReleaseTorque = int(params_dict.get("HyundaiTakeoverReleaseTorque", 100))
+    CP_SP.hyundaiTakeoverHoldMs = int(params_dict.get("HyundaiTakeoverHold", 500))
+    CP_SP.hyundaiResumeAngleRateX10 = int(params_dict.get("HyundaiResumeAngleRate", 10))
 
 
 def _initialize_coop_steering(CP: structs.CarParams, CP_SP: structs.CarParamsSP,

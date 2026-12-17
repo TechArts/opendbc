@@ -1,20 +1,25 @@
+import math
+
 import numpy as np
 from opendbc.car.vehicle_model import VehicleModel
 from opendbc.car.common.filter_simple import FirstOrderFilter
 
 from opendbc.can import CANPacker
 from opendbc.car import Bus, DT_CTRL, make_tester_present_msg, structs, rate_limit
-from opendbc.car.lateral import apply_driver_steer_torque_limits, common_fault_avoidance, apply_steer_angle_limits_vm
+from opendbc.car.lateral import apply_driver_steer_torque_limits, common_fault_avoidance, apply_steer_angle_limits_vm, get_max_angle_delta_vm, get_max_angle_vm
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.hyundai import hyundaicanfd, hyundaican
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.values import HyundaiFlags, Buttons, CarControllerParams, CAR
+from opendbc.car.hyundai.panda_angle import PandaAngleCheck
+from opendbc.car.hyundai.steer_feel import apply_steer_feel, steer_feel_blend
+from opendbc.car.hyundai.takeover import TakeoverFilter, STEP_CAP_DEG
 from opendbc.car.interfaces import CarControllerBase
 
 from opendbc.sunnypilot.car.hyundai.ccnc import CcncCarController
 from opendbc.sunnypilot.car.hyundai.escc import EsccCarController
 from opendbc.sunnypilot.car.hyundai.icbm import IntelligentCruiseButtonManagementInterface
-from opendbc.sunnypilot.car.hyundai.lfa_alt import LFA_ALT_ANGLE_LIMITS, create_lfa_alt
+from opendbc.sunnypilot.car.hyundai.lfa_alt import LFA_ALT_ANGLE_LIMITS, create_lfa_alt, gv70_lfa_alt
 from opendbc.sunnypilot.car.hyundai.longitudinal.controller import LongitudinalController
 from opendbc.sunnypilot.car.hyundai.lead_data_ext import LeadDataCarController
 from opendbc.sunnypilot.car.hyundai.mads import MadsCarController
@@ -36,6 +41,13 @@ MAX_ANGLE_CONSECUTIVE_FRAMES = 2
 CANCEL_BUTTON_DELAY_FRAMES = 10
 
 MAX_ANGLE_RATE = 5
+
+# The gain ramps up by 0.004 per frame (0.85 after 2.1 s) and starts at 0 after every pause. Routes 60-63: 246 lateral starts, the gain took 0.74 s (median)
+# to reach 0.3 and 83 ended in a new pause before it did. The camera's own first ACTIVE frames carry 0.62-0.85. With the hand off (torque under
+# GAIN_HANDS_OFF_TORQUE, the takeover release value) the gain rises 5 times faster; any hand on the wheel keeps the slow ramp.
+GAIN_RISE = 0.004
+GAIN_RISE_HANDS_OFF = 0.02
+GAIN_HANDS_OFF_TORQUE = 100
 ANGLE_SAFETY_BASELINE_MODEL = "KIA_SPORTAGE_HEV_2026"
 
 
@@ -44,7 +56,9 @@ def get_baseline_safety_cp():
   return CarInterface.get_non_essential_params(ANGLE_SAFETY_BASELINE_MODEL)
 
 
-def compute_torque_reduction_gain(steering_torque, v_ego, lat_active, last_gain):
+def compute_torque_reduction_gain(steering_torque, v_ego, lat_active, last_gain, stock_blend=0.0, all_speeds=False, curve_hold=None,
+                                  hands_off_rise=GAIN_RISE_HANDS_OFF):
+  """stock_blend, all_speeds, curve_hold: GV70 steer feel and curve hold, see steer_feel.py."""
   if lat_active:
     ceiling = np.interp(v_ego, [0.5, 1.5], [1.0, 0.85])
     shelf = np.interp(v_ego, [2, 11], [0.45, 0.6])
@@ -54,10 +68,12 @@ def compute_torque_reduction_gain(steering_torque, v_ego, lat_active, last_gain)
     bp3 = np.interp(v_ego, [2, 11], [175, 275])
     bp4 = np.interp(v_ego, [2, 22], [400, 700])
     target = np.interp(abs(steering_torque), [bp1, bp2, bp3, bp4], [ceiling, shelf, shelf, floor])
+    target = apply_steer_feel(target, ceiling, steering_torque, v_ego, stock_blend, all_speeds, curve_hold)
 
   else:
     target = 0.0
-  gain = rate_limit(target, last_gain, -0.014, 0.004)
+  rise = hands_off_rise if abs(steering_torque) < GAIN_HANDS_OFF_TORQUE else GAIN_RISE
+  gain = rate_limit(target, last_gain, -0.014, rise)
   return round(gain / 0.004) * 0.004
 
 
@@ -123,6 +139,17 @@ class CarController(CarControllerBase, CcncCarController, EsccCarController, Lea
     self.BASELINE_VM = VehicleModel(get_baseline_safety_cp())
     self.apply_angle_last = 0
 
+    self.panda_check = PandaAngleCheck(self.VM)
+
+    # GV70 steering takeover (HyundaiTakeover*), steer feel (HyundaiSteerFeel) and curve hold (HyundaiCurveHold)
+    self.steer_feel_blend, self.steer_feel_all_speeds = steer_feel_blend(CP, CP_SP)
+    gv70_angle = gv70_lfa_alt(CP, CP_SP)
+    self.gain_hands_off_rise = GAIN_RISE_HANDS_OFF if gv70_angle else GAIN_RISE  # GV70 only, upstream ramps at GAIN_RISE
+    self.takeover = TakeoverFilter(CP_SP.hyundaiTakeoverTorque if gv70_angle else 0, CP_SP.hyundaiTakeoverReleaseTorque,
+                                   CP_SP.hyundaiTakeoverHoldMs, CP_SP.hyundaiResumeAngleRateX10,
+                                   1.0 / (CP.steerRatio * CP.wheelbase * 180.0 / math.pi), bool(CP_SP.flags & HyundaiFlagsSP.CURVE_HOLD),
+                                   self.params.ANGLE_LIMITS.STEER_ANGLE_MAX, self.params.ANGLE_LIMITS.MAX_ANGLE_RATE)
+
     self.accel_last = 0
     self.apply_torque_last = 0
     self.car_fingerprint = CP.carFingerprint
@@ -130,6 +157,19 @@ class CarController(CarControllerBase, CcncCarController, EsccCarController, Lea
     self.cancel_counter = 0
 
     self.apply_angle_last = 0
+
+  def request_window(self, v_ego_raw, last, in_region):
+    """The angles an ACTIVE request may take after `last`: inside the upstream vehicle model's jerk and lateral accel limits, the EPS limits (rate per frame,
+    angle) and what the panda mirror accepts (with a 1 deg step cap inside the guard region). None when the panda mirror has no angle at all."""
+    v = max(v_ego_raw, 1.0)
+    limits = self.params.ANGLE_LIMITS
+    delta = min(get_max_angle_delta_vm(v, self.VM, self.params), limits.MAX_ANGLE_RATE)
+    max_angle = min(get_max_angle_vm(v, self.VM, self.params), limits.STEER_ANGLE_MAX)
+    lo, hi = max(last - delta, -max_angle), min(last + delta, max_angle)
+    panda = self.panda_check.window(last, STEP_CAP_DEG if in_region else 1e9)
+    if panda is None:
+      return None
+    return max(lo, panda[0]), min(hi, panda[1])
 
   def update(self, CC, CC_SP, CS, now_nanos):
     EsccCarController.update_escc(self, CS)
@@ -142,6 +182,7 @@ class CarController(CarControllerBase, CcncCarController, EsccCarController, Lea
     hud_control = CC.hudControl
 
     # steering torque
+    lat_active = CC.latActive  # not while the driver has taken over, see takeover.py
     if not self.CP_SP.flags & HyundaiFlagsSP.CANFD_ANGLE_STEERING:
       self.angle_limit_counter, apply_steer_req = common_fault_avoidance(abs(CS.out.steeringAngleDeg) >= MAX_ANGLE, CC.latActive,
                                                                          self.angle_limit_counter, MAX_ANGLE_FRAMES,
@@ -152,35 +193,56 @@ class CarController(CarControllerBase, CcncCarController, EsccCarController, Lea
     # angle control
     else:
       v_ego_raw = CS.out.vEgoRaw
-      desired_angle = float(np.clip(actuators.steeringAngleDeg, -self.params.ANGLE_LIMITS.STEER_ANGLE_MAX, self.params.ANGLE_LIMITS.STEER_ANGLE_MAX))
+      if self.takeover.enabled:
+        self.panda_check.add_speed(v_ego_raw)  # only the takeover's request window reads it
+      model_angle = float(np.clip(actuators.steeringAngleDeg, -self.params.ANGLE_LIMITS.STEER_ANGLE_MAX, self.params.ANGLE_LIMITS.STEER_ANGLE_MAX))
 
       self.angle_filter.update_alpha(float(np.interp(CS.out.vEgo, [5, 10, 20], [0.2, 0.1, 0.0])))
-      desired_angle = self.angle_filter.update(desired_angle)
+      desired_angle = self.angle_filter.update(model_angle)
 
-      apply_angle = apply_steer_angle_limits_vm(desired_angle, self.apply_angle_last, v_ego_raw, CS.out.steeringAngleDeg, CC.latActive, self.params, self.VM)
+      paused = self.takeover.update(CS.out.steeringTorque, CS.out.steeringPressed, CS.out.steerFaultTemporary, CS.out.vEgo,
+                                    CS.out.steeringAngleDeg, desired_angle, CC.latActive, model_angle)
+      lat_active = CC.latActive and not paused
 
-      # if we are not the baseline model, we use the baseline model for further limits to prevent a panda block since it is hardcoded for baseline model.
-      # if self.CP.carFingerprint != ANGLE_SAFETY_BASELINE_MODEL:
-      #   apply_angle = apply_steer_angle_limits_vm(apply_angle or desired_angle, self.apply_angle_last, v_ego_raw, CS.out.steeringAngleDeg, CC.latActive,
-      #                                             self.params, self.BASELINE_VM)
+      apply_angle = apply_steer_angle_limits_vm(desired_angle, self.apply_angle_last, v_ego_raw, CS.out.steeringAngleDeg, lat_active, self.params, self.VM)
 
-      apply_torque = compute_torque_reduction_gain(CS.out.steeringTorque, v_ego_raw, CC.latActive, self.apply_torque_last)
-      apply_steer_req = CC.latActive and apply_torque != 0
+      # the panda checks against the platform's own angle model (hyundai_canfd_angle_models.h), the same vehicle model as above: no further baseline limits
 
-      # Failsafe if we detected we'd violate safety
+      # takeover.limit runs on every frame inside request_window(): what the upstream vehicle model (jerk, lateral accel), the EPS (rate, 175 deg) and the
+      # panda mirror (at the largest recent speed + 1 m/s) all accept after the last request. The resume blend and the lead band can only move the request
+      # inside it, and an empty intersection sends inactive at the measured angle. Inside the low-speed, large-angle guard region (takeover.step_capped)
+      # the guard band, the resume window and a 1 deg step cap come on top (takeover.window); outside it, below 6 m/s with wheel or request past 90 deg,
+      # the request is moved toward the wheel +- 10 deg (takeover.lead_band).
+      in_region = self.takeover.enabled and self.takeover.step_capped(CS.out.steeringAngleDeg, CS.out.vEgo)
+      if lat_active and apply_angle is None:
+        self.takeover.latch_empty(CS.out.steeringAngleDeg, CS.out.vEgo)  # the vehicle model leaves no request: a resume near the guard region pauses
+      if lat_active and apply_angle is not None and self.takeover.enabled:  # takeover.limit returns the request unchanged when it is off
+        apply_angle = self.takeover.limit(apply_angle, self.apply_angle_last, CS.out.steeringAngleDeg, CS.out.vEgo,
+                                          self.request_window(v_ego_raw, self.apply_angle_last, in_region))
+      self.takeover.note_unsendable(lat_active and apply_angle is None and in_region)
+
+      apply_torque = compute_torque_reduction_gain(CS.out.steeringTorque, v_ego_raw, lat_active, self.apply_torque_last,
+                                                   self.steer_feel_blend, self.steer_feel_all_speeds, self.takeover.hold_state,
+                                                   self.gain_hands_off_rise)
+      apply_steer_req = lat_active and apply_torque != 0 and apply_angle is not None
+
+      # Failsafe if we detected we'd violate safety. The measured angle is clipped to +-STEER_ANGLE_MAX on purpose: the panda (lateral.h
+      # steer_angle_cmd_checks_vm, max_angle of the LFA_ALT limits) clamps the allowed INACTIVE band to [clamp(measured) -+ 1], so an INACTIVE request at a
+      # wheel beyond the EPS limit (175 deg on LFA_ALT; the wheel can reach 400 deg) is only accepted at the limit.
+      # Pinned by test_inactive_beyond_the_eps_limit_is_clipped_because_the_panda_demands_it.
       if apply_angle is None:
         apply_torque = 0
-        apply_angle = CS.out.steeringAngleDeg
+        apply_angle = float(np.clip(CS.out.steeringAngleDeg, -self.params.ANGLE_LIMITS.STEER_ANGLE_MAX, self.params.ANGLE_LIMITS.STEER_ANGLE_MAX))
         apply_steer_req = False
 
       # After we've used the last angle wherever we needed it, we now update it.
       self.apply_angle_last = apply_angle
 
-      if not CC.latActive:
+      if not lat_active:
         self.apply_angle_last = float(np.clip(CS.out.steeringAngleDeg, -self.params.ANGLE_LIMITS.STEER_ANGLE_MAX, self.params.ANGLE_LIMITS.STEER_ANGLE_MAX))
         self.angle_filter.x = self.apply_angle_last
 
-    if not CC.latActive:
+    if not lat_active:
       apply_torque = 0
 
     self.apply_torque_last = apply_torque
