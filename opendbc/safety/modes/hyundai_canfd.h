@@ -180,6 +180,10 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
 
   bool tx = true;
 
+  if (safety_setup.hyundai_canfd_lfa_alt_steer && (msg->addr == 0xEAU) && (msg->bus == 2U)) {
+    safety.hyundai_canfd_mdps_tx = true;
+  }
+
   // steering
   unsigned int steer_addr = (safety_setup.hyundai_canfd_lka_steer_msg && !safety_setup.hyundai_longitudinal) ? hyundai_canfd_get_lka_addr() : 0x12aU;
   if (safety_setup.hyundai_canfd_lfa_alt_steer) {
@@ -287,6 +291,12 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
   return tx;
 }
 
+// LFA_ALT on CCNC: the camera needs an MDPS (0xEA) at all times, so the car's real one is forwarded until openpilot
+// sends its own copy (safety.hyundai_canfd_mdps_tx); from then on only openpilot's copy reaches the camera
+static bool hyundai_canfd_fwd_hook(int bus_num, int addr) {
+  return (bus_num == 0) && (addr == 0xEA) && safety.hyundai_canfd_mdps_tx;
+}
+
 static safety_config hyundai_canfd_init(uint16_t param) {
   const uint16_t HYUNDAI_PARAM_CANFD_LKA_STEER_MSG_ALT = 128;
   const uint16_t HYUNDAI_PARAM_CANFD_ALT_BUTTONS = 32;
@@ -351,7 +361,7 @@ static safety_config hyundai_canfd_init(uint16_t param) {
     {0x1CF, 2,  8, .check_relay = (longitudinal)},  /* CRUISE_BUTTONS */ \
     {0x161, 0, 32, .check_relay = true},            /* CCNC_0x161 */     \
     {0x162, 0, 32, .check_relay = true},            /* CCNC_0x162 */     \
-    {0xEA,  2, 24, .check_relay = true},            /* MDPS */           \
+    {0xEA,  2, 24, .check_relay = true, .disable_static_blocking = true}, /* MDPS, forwarded until openpilot sends its own */ \
 
   hyundai_common_init(param);
 
@@ -615,6 +625,7 @@ static const safety_hooks hyundai_canfd_hooks = {
   .init = hyundai_canfd_init,
   .rx = hyundai_canfd_rx_hook,
   .tx = hyundai_canfd_tx_hook,
+  .fwd = hyundai_canfd_fwd_hook,
   .get_counter = hyundai_canfd_get_counter,
   .get_checksum = hyundai_canfd_get_checksum,
   .compute_checksum = hyundai_common_canfd_compute_checksum,

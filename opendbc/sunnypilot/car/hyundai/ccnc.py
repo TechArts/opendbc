@@ -13,6 +13,7 @@ from opendbc.car.common.filter_simple import FirstOrderFilter
 from opendbc.car.crc import CRC8J1850, mk_crc8_fun
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.values import HyundaiFlags, Buttons
+from opendbc.sunnypilot.car.hyundai.carstate_ext import ccnc_lfa_steering
 from opendbc.sunnypilot.car.hyundai.lfa_alt import mdps_aci_lv2_for_camera
 from opendbc.sunnypilot.car.hyundai.mads import MadsDataSP
 from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP
@@ -147,7 +148,7 @@ class CcncCarController:
   cancel_counter: int
 
   def __init__(self, CP, CP_SP):
-    self.ccnc_lfa_steering = bool(CP_SP.flags & HyundaiFlagsSP.CCNC and not (CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG))
+    self.ccnc_lfa_steering = ccnc_lfa_steering(CP, CP_SP)
     self.lfa_alt_steering = bool(CP_SP.flags & HyundaiFlagsSP.CANFD_LFA_ALT_STEER)
     self.ccnc_lka_alt_buttons = bool(CP_SP.flags & HyundaiFlagsSP.CCNC and CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG and
                                      CP.flags & HyundaiFlags.CANFD_ALT_BUTTONS)
@@ -190,7 +191,9 @@ class CcncCarController:
     if not self.ccnc_lfa_steering:
       return can_sends
 
-    can_sends.append(create_ccnc_mdps(self.packer, self.CAN, CS.mdps, CS.lfa_alt if self.lfa_alt_steering else None))
+    # no MDPS copy until a real MDPS frame has been received; the panda forwards the real one until our first copy
+    if CS.mdps:
+      can_sends.append(create_ccnc_mdps(self.packer, self.CAN, CS.mdps, CS.lfa_alt if self.lfa_alt_steering else None))
 
     if self.CP.openpilotLongitudinalControl:
       if not CC.enabled or CC.hudControl.leadDistanceBars != self.lead_distance_bars_last:

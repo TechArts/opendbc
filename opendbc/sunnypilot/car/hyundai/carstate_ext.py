@@ -14,6 +14,11 @@ from opendbc.car.hyundai.values import HyundaiFlags, CAR
 from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP
 
 
+def ccnc_lfa_steering(CP, CP_SP) -> bool:
+  """A CCNC car whose camera steers through LFA (no ADAS ECU taking LKAS): the GV70 path of the CCNC messages."""
+  return bool(CP_SP.flags & HyundaiFlagsSP.CCNC and not CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG)
+
+
 class CarStateExt:
   cruise_btns_msg_canfd: str
 
@@ -27,6 +32,10 @@ class CarStateExt:
     self.mdps = {}
     self.cruise_buttons_msg = {}
     self.lfa_alt = {}
+
+  @property
+  def ccnc_lfa_steering(self) -> bool:
+    return ccnc_lfa_steering(self.CP, self.CP_SP)
 
   def update_speed_limit(self, cp, cp_cam) -> float:
     speed_limit = 0
@@ -93,10 +102,12 @@ class CarStateExt:
 
     self.aBasis = cp.vl["TCS"]["aBasis"]
 
-    if self.CP_SP.flags & HyundaiFlagsSP.CCNC and not self.CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG:
+    if self.ccnc_lfa_steering:
       self.msg_161 = copy.copy(cp_cam.vl["CCNC_0x161"])
       self.msg_162 = copy.copy(cp_cam.vl["CCNC_0x162"])
-      self.mdps = copy.copy(cp.vl["MDPS"])
+      # never copy before the real MDPS has arrived: the copy is re-sent to the camera, which must not get default values
+      if cp.ts_nanos["MDPS"]["COUNTER"]:
+        self.mdps = copy.copy(cp.vl["MDPS"])
       self.cruise_info = copy.copy(cp_cam.vl["SCC_CONTROL"])
       # reading a message adds it to the parser, and one the car doesn't send is never valid
       if not self.CP.flags & HyundaiFlags.CANFD_ALT_BUTTONS:
