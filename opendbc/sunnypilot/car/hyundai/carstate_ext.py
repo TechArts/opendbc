@@ -9,12 +9,20 @@ import copy
 from enum import StrEnum
 
 from opendbc.car import Bus, structs
+from opendbc.car.common.conversions import Conversions as CV
 from opendbc.can.parser import CANParser
 from opendbc.car.hyundai.values import HyundaiFlags, CAR
 from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP, HyundaiSafetyFlagsSP
 
 
 CAMERA_STALE_FRAMES = 30  # 0.3 s of CarState updates: strictly inside the panda's 0.5 s (HYUNDAI_CANFD_HB_LKA_STALE_US / _HOLD_US)
+NAV_SPEED_UNIT_MPH = 2  # HU_Navi_ISLW_PE Navi_ISLW_SpdUnit: only 2 = mph (US car) is observed; every other unit is invalid until seen
+NAV_STALE_FRAMES = 300  # 3 s of CarState updates: the head unit's send rate is not measured, so be lenient (the limit only drives a map-source fallback)
+NAV_SPEED_NONE = (0, 255)  # Navi_ISLW_SpdLimit sentinels: no limit
+CAMERA_SIGN_STOP = 8  # CCNC_0x162 SIGNS: the camera sees a stop sign ahead (on 41-73 m before the stop, ~4-9 s)
+SWRC_STALE_FRAMES = 50  # 0.5 s of CarState updates: SWRC_01 arrives at ~5 Hz and on every change, so 0.5 s is > 2 periods
+CUSTOM_BUTTON_PRESSED = 1  # SWRC_01 Audio_CustomSw3Sta while the programmable wheel button is held (only 0 and 1 seen)
+ISLA_SIGN_SCHOOL_CROSSING = 1  # FR_CMR_02_100ms ISLA_AddtnlSign "School Crossing" (1.5 % of moving time; ISLA_SchoolZone never set)
 
 
 def ccnc_lfa_steering(CP, CP_SP) -> bool:
@@ -60,11 +68,36 @@ class CarStateExt:
     msg = bus.vl[name]  # first: ts_nanos has no entry until vl registers the message
     return msg if self._fresh(name, bus.ts_nanos[name][ts_sig], new_only, stale_frames) else None
 
+  def update_nav_speed_limit(self, cp) -> float:
+    """The head unit's navigation speed limit in m/s while HU_Navi_ISLW_PE keeps arriving (0 = none, stale, a unit other than mph, or 0/255)."""
+    if not self.ccnc_lfa_steering:
+      return 0.0
+    msg = self._fresh_msg(cp, "HU_Navi_ISLW_PE", "Navi_ISLW_SpdLimit", stale_frames=NAV_STALE_FRAMES)
+    if msg is None or msg["Navi_ISLW_SpdLimit"] in NAV_SPEED_NONE or msg["Navi_ISLW_SpdUnit"] != NAV_SPEED_UNIT_MPH:
+      return 0.0
+    return msg["Navi_ISLW_SpdLimit"] * CV.MPH_TO_MS
+
   def update_speed_limiter(self, cp) -> tuple[bool, bool]:
     """The engine's speed limiter (Manual Speed Limit Assist), which a long MAIN starts on the car side (ccnc.py LongMain): (request, on) from
     EMS_01_10ms ENG_SldSwSta / ENG_SldFuncSta not 0; both False while the message is stale or never received."""
     ems = self._fresh_msg(cp, "EMS_01_10ms", "COUNTER")
     return (False, False) if ems is None else (ems["ENG_SldSwSta"] != 0, ems["ENG_SldFuncSta"] != 0)
+
+  def update_custom_button(self, cp) -> bool:
+    """The programmable steering-wheel button (SWRC_01 Audio_CustomSw3Sta) is held, while SWRC_01 keeps arriving (stale: released, so a lost
+    message can never look like a long press)."""
+    if not self.ccnc_lfa_steering:
+      return False
+    swrc = self._fresh_msg(cp, "SWRC_01_200ms", "Audio_CustomSw3Sta", stale_frames=SWRC_STALE_FRAMES)
+    return swrc is not None and swrc["Audio_CustomSw3Sta"] == CUSTOM_BUTTON_PRESSED
+
+  def update_school_sign(self, cp, cp_cam) -> bool:
+    """The camera reports a "School Crossing" sign (FR_CMR_02_100ms ISLA_AddtnlSign == 1) while the message keeps arriving: one input of the
+    speed-limit vote's school-zone rule (openpilot speed_limit/vote.py)."""
+    if not (self.CP_SP.flags & HyundaiFlagsSP.SPEED_LIMIT_AVAILABLE and self.CP_SP.flags & HyundaiFlagsSP.CCNC):
+      return False
+    sign = self._fresh_msg(cp if self.CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG else cp_cam, "FR_CMR_02_100ms", "ISLA_AddtnlSign")
+    return sign is not None and sign["ISLA_AddtnlSign"] == ISLA_SIGN_SCHOOL_CROSSING
 
   def update_speed_limit(self, cp, cp_cam) -> float:
     speed_limit = 0
@@ -158,5 +191,12 @@ class CarStateExt:
 
     ret_sp.speedLimit = self.update_speed_limit(cp, cp_cam) * speed_factor
 
+    # the camera's traffic-sign flag, only while 0x162 keeps arriving (the parser keeps the last value of a stopped message)
+    ret_sp.cameraStopSign = bool(self.ccnc_lfa_steering and
+                                 self._fresh("CCNC_0x162", cp_cam.ts_nanos["CCNC_0x162"]["COUNTER"]) and
+                                 self.msg_162["SIGNS"] == CAMERA_SIGN_STOP)
+    ret_sp.navSpeedLimit = self.update_nav_speed_limit(cp)
+    ret_sp.customButton = self.update_custom_button(cp)
+    ret_sp.speedLimitSchoolSign = self.update_school_sign(cp, cp_cam)
     # GV70 CCNC: a long MAIN is its own bit, held until the release; a short MAIN is a ~0.11 s ADAPTIVE_CRUISE_MAIN_BTN pulse
     ret_sp.mainCruiseLong = bool(self.cruise_buttons_msg.get("NORMAL_CRUISE_MAIN_BTN", 0))
