@@ -11,7 +11,7 @@ from enum import StrEnum
 from opendbc.car import Bus, structs
 from opendbc.can.parser import CANParser
 from opendbc.car.hyundai.values import HyundaiFlags, CAR
-from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP
+from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP, HyundaiSafetyFlagsSP
 
 
 CAMERA_STALE_FRAMES = 30  # 0.3 s of CarState updates: strictly inside the panda's 0.5 s (HYUNDAI_CANFD_HB_LKA_STALE_US / _HOLD_US)
@@ -35,6 +35,8 @@ class CarStateExt:
     self.mdps = {}
     self.cruise_buttons_msg = {}
     self.lfa_alt = {}
+    self.cam_lfa_icon = None  # the camera's own LFA_ICON (0x161) and LKA_SysIndReq (0x12A), None unless fresh (CAMERA_HANDBACK lane-keeping window)
+    self.cam_lka_ind = None
     self.speed_limiter_request = False  # the engine's speed limiter (EMS_01_10ms ENG_SldSwSta / ENG_SldFuncSta not 0), False while stale
     self.speed_limiter_on = False
     self._camera_seen: dict[str, tuple[int, int]] = {}  # message -> (receive time, updates since it last changed)
@@ -141,6 +143,12 @@ class CarStateExt:
       self.speed_limiter_request, self.speed_limiter_on = self.update_speed_limiter(cp)
       if self.CP_SP.flags & HyundaiFlagsSP.CANFD_LFA_ALT_STEER:
         self.lfa_alt = copy.copy(cp_cam.vl["LFA_ALT"])
+        if self.CP_SP.safetyParam & HyundaiSafetyFlagsSP.CAMERA_HANDBACK:
+          # the camera's lane-keeping signals, also while the panda blocks its 0xCB: LFA_ICON (0x161) and LKA_SysIndReq (0x12A, 3 = lane departure).
+          # The parser keeps the last value of a message that stopped: a signal is only passed on while its message is fresh (see _fresh)
+          lka = self._fresh_msg(cp_cam, "LFA", "COUNTER", new_only=True)
+          self.cam_lka_ind = lka["LKA_SysIndReq"] if lka is not None else None
+          self.cam_lfa_icon = self.msg_161["LFA_ICON"] if self._fresh("CCNC_0x161", cp_cam.ts_nanos["CCNC_0x161"]["COUNTER"]) else None
 
     if self.CP.flags & HyundaiFlags.CANFD_ALT_BUTTONS and self.CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG:
       self.cruise_buttons_msg = copy.copy(cp.vl[self.cruise_btns_msg_canfd])

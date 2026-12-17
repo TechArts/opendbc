@@ -39,7 +39,9 @@ bool safety_config_valid() {
 
   for (int i = 0; i < safety_setup.current_safety_config.rx_checks_len; i++) {
     const RxStatus status = safety.rx_status[i];
-    bool valid = status.msg_seen && !status.lagging && status.valid_checksum && (status.wrong_counters < MAX_WRONG_COUNTERS) && status.valid_quality_flag;
+    const RxCheck *check = &safety_setup.current_safety_config.rx_checks[i];
+    bool valid = check->msg[status.index].optional || (status.msg_seen && !status.lagging && status.valid_checksum &&
+                 (status.wrong_counters < MAX_WRONG_COUNTERS) && status.valid_quality_flag);
     if (!valid) {
       // printf("i %d seen %d lagging %d valid checksum %d wrong counters %d valid quality flag %d\n", i, status.msg_seen, status.lagging, status.valid_checksum, status.wrong_counters, status.valid_quality_flag);
       return false;

@@ -288,8 +288,9 @@ static void tick_copy(void) {
       // 10 missed messages, over 1s since flagged checks are below 10Hz (see TestSafetyConfigs)
       lag_threshold = 10U * (1000000U / msg_check->frequency);
     }
-    status->lagging = elapsed_time > lag_threshold;
-    if (status->lagging || !is_msg_valid(i)) {
+    // sunnypilot: an optional message is only read in the rx hook, whose own staleness rules apply
+    status->lagging = !msg_check->optional && (elapsed_time > lag_threshold);
+    if (!msg_check->optional && (status->lagging || !is_msg_valid(i))) {
       rx_checks_invalid = true;
       exit_controls();
       mads_exit_controls(MADS_DISENGAGE_REASON_LAG);
@@ -442,6 +443,8 @@ bool safety_tx_hook(CANPacket_t *msg) {
 }
 
 int safety_fwd_hook(int bus_num, int addr) {
+  // sunnypilot: the Hyundai CAN FD lateral hand-back forward rules read the time
+  safety_ts = microsecond_timer_get();
   current_copy = &safety_b;
   int destination_bus_b = fwd_hook_copy(bus_num, addr);
   current_copy = &safety_a;

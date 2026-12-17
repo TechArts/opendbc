@@ -20,12 +20,26 @@ enum {
   HYUNDAI_PARAM_SP_MAIN_BUTTON_ENGAGE = 32,
   HYUNDAI_PARAM_SP_CANFD_LFA_ALT_STEER = 64,
   HYUNDAI_PARAM_SP_CANFD_ANGLE_STEERING = 128,
+  HYUNDAI_PARAM_SP_CAMERA_HANDBACK = 256,
 };
 
 // main-button engage: the camera's own MainMode_ACC (bus 2 0x1A0) is the single source of truth for main cruise. A rising edge of it with a main
 // press near it (either order) enters controls; a camera main change without a press, or a press the camera ignores, enters nothing.
 // State: safety.hyundai_main_press_*, safety.hyundai_camera_main_*
 static const uint32_t HYUNDAI_MAIN_PRESS_WINDOW_US = 500000U;
+
+// true while the mark is at most max_age_us old; an older one is cleared, so it never looks recent again after the timer wraps
+static bool hyundai_mark_live(TimedMark *mark, uint32_t max_age_us) {
+  if (mark->seen && (safety_get_ts_elapsed(safety_ts, mark->ts) > max_age_us)) {
+    mark->seen = false;
+  }
+  return mark->seen;
+}
+
+static void hyundai_mark_set(TimedMark *mark) {
+  mark->seen = true;
+  mark->ts = safety_ts;
+}
 
 static void hyundai_common_init(uint16_t param) {
   const uint16_t HYUNDAI_PARAM_EV_GAS = 1;
