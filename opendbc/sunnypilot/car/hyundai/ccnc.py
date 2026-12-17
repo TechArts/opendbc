@@ -13,6 +13,7 @@ from opendbc.car.common.filter_simple import FirstOrderFilter
 from opendbc.car.crc import CRC8J1850, mk_crc8_fun
 from opendbc.car.hyundai.carstate import MAIN_PAIR_FRAMES
 from opendbc.car.hyundai.hyundaicanfd import CanBus
+from opendbc.car.hyundai.takeover import TakeoverFilter
 from opendbc.car.hyundai.values import HyundaiFlags, Buttons
 from opendbc.sunnypilot.car.hyundai.carstate_ext import ccnc_lfa_steering
 from opendbc.sunnypilot.car.hyundai.lfa_alt import mdps_aci_lv2_for_camera
@@ -31,11 +32,126 @@ LONG_MAIN_RETRY_FRAMES = 18  # camera's main still off this long after the short
 LONG_MAIN_RETRY_LAST_FRAME = MAIN_PAIR_FRAMES - 10  # no retry starting later: the camera's main must still rise inside the main-press engage window
 OVERRIDE_BLINK_FRAMES = 100
 OVERRIDE_BLINK_ON_FRAMES = 60
+ALERTS_2_TAKE_A_BREAK = 5  # "Consider taking a break"
+BREAK_CHIME_TAIL_FRAMES = 4000  # 40 s: its chime outlasts the text by about 30 s, with ALERTS_2 already 0
 STOP_DISTANCE_BP = [0.0, 5.0]  # m/s
 STOP_DISTANCE_V = [3.5, 6.0]  # m
 T_FOLLOW = {1: 1.25, 2: 1.45, 3: 1.75}  # s
 TARGET_DISTANCE_MAX = 204.6  # m
 LEAD_FILTER_RC = 0.5  # s
+LANE_CHANGE_SPEED_MIN = 8.9408  # m/s (20 mph): below it openpilot does not change lanes, so the lane-change icons stay hidden
+
+# CCNC_0x161 value tables (hyundai_canfd.dbc VAL_ 353)
+LANELINE_GRAY, LANELINE_HIDDEN, LANELINE_WHITE, LANELINE_ORANGE, LANELINE_GREEN = 0, 1, 2, 4, 6
+LCA_HIDDEN, LCA_GRAY, LCA_GREEN, LCA_WHITE = 0, 1, 2, 4
+LCA_ARROW_SHOWN = 2  # the value the pre-port build sent (verified lane-change arrow on the car); the table lists 1 = VISIBLE
+LANE_POSITION_CENTRE = 15  # LANELINE_*_POSITION: 0..30 across the lane picture, 15 + 15 = centred
+# steering angle / 4.5 (-15..15, + = left) -> LANELINE_CURVATURE. The dash reads the 5 raw bits as sign-magnitude: 0 straight, 1..15 left,
+# 16..30 right, larger = sharper. The DBC declares the field two's complement with offset 15 (5@1- (1,15)), so the physical values here are
+# whatever packs to those bits: 16..30 for left, then 31, 0..13 for right. Read through the DBC the right side looks reversed and out of range.
+LANELINE_CURVATURE = {i: (31 if i == -1 else 13 - abs(i + 15)) if i < 0 else 15 + i for i in range(-15, 16)}
+# ALERTS_3 7..10: the "Distance 1".."Distance 4" pop-up. The camera shows its own 4-level gap (4 -> 3 -> 2 -> 1 -> 4 on each distance press, on
+# engage); with openpilot long the pop-up is openpilot's personality (leadDistanceBars 1..3), the same level as the DISTANCE icon.
+ALERTS_3_DISTANCE_1, ALERTS_3_DISTANCE_4 = 7, 10
+
+
+def lane_line_positions(msg_1b5) -> tuple[int, int]:
+  """The dash lane-line positions (left, right, summing to 30) from the camera's lane distances (FR_CMR_03_50ms): the lines slide across the
+  picture while the car crosses a lane. Taken over from the pre-port build (royjr ccnc-port)."""
+  left_raw, right_raw = msg_1b5["Info_LftLnPosVal"], msg_1b5["Info_RtLnPosVal"]
+  scale_per_m = LANE_POSITION_CENTRE / 1.7
+  left = abs(int(round(LANE_POSITION_CENTRE + (left_raw - 1.7) * scale_per_m)))
+  right = abs(int(round(LANE_POSITION_CENTRE + (right_raw - 1.7) * scale_per_m)))
+  if msg_1b5["Info_LftLnQualSta"] not in (2, 3):
+    left = 0
+  if msg_1b5["Info_RtLnQualSta"] not in (2, 3):
+    right = 0
+  if left_raw == -2.0248375:
+    left = 30 - right
+  if right_raw == 2.0248375:
+    right = 30 - left
+  if left_raw == right_raw == 0:
+    left = right = LANE_POSITION_CENTRE
+  elif left_raw == 0:
+    left = 30 - right
+  elif right_raw == 0:
+    right = 30 - left
+  left, right = (min(max(v, 0), 30) for v in (left, right))  # a lane over ~3.4 m away, or a "30 - other" branch, must stay inside the picture
+  total = left + right
+  if total == 0:
+    return LANE_POSITION_CENTRE, LANE_POSITION_CENTRE
+  left = round(left / total * 30)
+  return left, 30 - left
+
+
+def lateral_dash(lat_active, hud_control, out, msg_1b5, cc) -> dict:
+  """The 0x161 lateral fields while openpilot steers (lat_active) or pauses (grey wheel). Steering: one green wheel and the green centre line;
+  lane lines white as on the stock car, orange on a lane departure. A lane change (openpilot's, cc.left/rightBlinker): both lines green and
+  sliding across the picture with the camera's lane positions, that side's lane-change icon green with its arrow. Lane-change icons otherwise
+  white at >= 20 mph, hidden below; grey when the blind-spot sensor sees a car on that side. LKA icon hidden (the wheel says it all)."""
+  # controlsd sets cc.left/rightBlinker only while openpilot's laneChangeState is not off, so a driver's blinker with Auto Lane Change off,
+  # below 20 mph or without lateral control shows no lane change
+  change_left, change_right = lat_active and cc.leftBlinker, lat_active and cc.rightBlinker
+  lane_change = change_left or change_right
+  icons_shown = lat_active and (out.vEgo >= LANE_CHANGE_SPEED_MIN or lane_change)
+
+  def line(visible, depart):
+    if not visible:
+      return LANELINE_HIDDEN
+    return LANELINE_ORANGE if depart else LANELINE_GREEN if lane_change else LANELINE_WHITE
+
+  def lca(side_change, side_blindspot):
+    if not icons_shown:
+      return LCA_HIDDEN
+    return LCA_GRAY if side_blindspot else LCA_GREEN if side_change else LCA_WHITE
+
+  values = {
+    "LFA_ICON": 2 if lat_active else 1,
+    "LKA_ICON": 0,
+    "CENTERLINE": 1 if lat_active else 0,
+    "LANELINE_LEFT": line(hud_control.leftLaneVisible, hud_control.leftLaneDepart),
+    "LANELINE_RIGHT": line(hud_control.rightLaneVisible, hud_control.rightLaneDepart),
+    "LANELINE_CURVATURE": (LANELINE_CURVATURE[max(-15, min(int(out.steeringAngleDeg / 4.5), 15))]
+                           if lat_active and not lane_change else LANE_POSITION_CENTRE),
+    "LCA_LEFT_ICON": lca(change_left, out.leftBlindspot),
+    "LCA_RIGHT_ICON": lca(change_right, out.rightBlindspot),
+    "LCA_LEFT_ARROW": LCA_ARROW_SHOWN if change_left else 0,
+    "LCA_RIGHT_ARROW": LCA_ARROW_SHOWN if change_right else 0,
+  }
+  if lane_change and msg_1b5:
+    values["LANELINE_LEFT_POSITION"], values["LANELINE_RIGHT_POSITION"] = lane_line_positions(msg_1b5)
+  return values
+
+# ALERTS_2 values that are collision / emergency alerts in the CCNC_0x161 value table
+CCNC_COLLISION_ALERTS_2 = (7, 8, 9, 14, 21)
+ALERTS_5_LEAD_DEPARTING = 11  # "Leading vehicle is driving away": the camera's Leading Vehicle Departure Alert (and our cluster cue)
+SOUNDS_2_SINGLE_CHIME = 2
+# cluster text/chime pairs for the red/green-light cues: (alert field, text, sound field, chime)
+CCNC_CLUSTER_ALERTS = {
+  "red": ("ALERTS_3", 18, "SOUNDS_3", 5),     # "Check surroundings" + single chime
+  "green": ("ALERTS_5", ALERTS_5_LEAD_DEPARTING, "SOUNDS_2", SOUNDS_2_SINGLE_CHIME),   # "Leading vehicle is driving away" + single chime
+}
+
+
+def camera_frame(msg_161, enabled, long_enabled):
+  """The camera's frame msg_161 less its lead-departure alert, which does not know openpilot drives the speed (it comes ~3 s into openpilot's
+  own launch): what our 0x161 starts from and our cue yields to (cluster_cue), so any other stock warning wins. A convenience alert, not a
+  fault: hidden only while openpilot long is engaged. It sets no sound at onset; a single chime with it (SOUNDS_2 2) is muted too, unless a
+  collision / emergency alert (ALERTS_1, ALERTS_2) owns it. Any other SOUNDS_2 is not its own: kept."""
+  if not (long_enabled and enabled and msg_161["ALERTS_5"] == ALERTS_5_LEAD_DEPARTING):
+    return msg_161
+  muted = (msg_161["SOUNDS_2"] == SOUNDS_2_SINGLE_CHIME and msg_161["ALERTS_1"] == 0 and
+           msg_161["ALERTS_2"] in (0, ALERTS_2_TAKE_A_BREAK))
+  return dict(msg_161, ALERTS_5=0, SOUNDS_2=0 if muted else msg_161["SOUNDS_2"])
+
+
+def cluster_cue(stock_161, cluster_alert):
+  """The red/green-light cue this frame's 0x161 shows and its 0x162 vibrates for, or None. Decided once, on camera_frame: skipped if its
+  ALERTS_1 is set, a collision ALERTS_2 is showing, or the target text/chime field is in use."""
+  if cluster_alert not in CCNC_CLUSTER_ALERTS or stock_161["ALERTS_1"] != 0 or stock_161["ALERTS_2"] in CCNC_COLLISION_ALERTS_2:
+    return None
+  alert_field, _, sound_field, _ = CCNC_CLUSTER_ALERTS[cluster_alert]
+  return cluster_alert if stock_161[alert_field] == 0 and stock_161[sound_field] == 0 else None
 
 
 def create_ccnc_mdps(packer, CAN, mdps, lfa_alt=None):
@@ -52,8 +168,60 @@ def create_ccnc_mdps(packer, CAN, mdps, lfa_alt=None):
   return packer.make_can_msg("MDPS", CAN.CAM, values)
 
 
+# the lateral fields upstream's create_ccnc_0x161 sets: fork_0x161 sets every one of them again (lateral_dash, the grey dash, or the
+# camera's own with passthrough_lat), so none of upstream's lateral values reaches the car
+UPSTREAM_LATERAL_161 = ("LKA_ICON", "LFA_ICON", "LANELINE_LEFT", "LANELINE_RIGHT", "CENTERLINE", "LCA_LEFT_ICON", "LCA_RIGHT_ICON")
+
+
+def fork_0x161(values, msg_161, enabled, lat_active, paused, long_enabled, main_cruise_enabled, hud_control, show_distance_bars, cue=None,
+               passthrough_lat=False, camera_lfa_on=False, *, out, cc, msg_1b5=None, break_chime_tail=False) -> None:
+  """The fork's edits of the 0x161 frame upstream's create_ccnc_0x161 built (values, from msg_161), in place, as its last step: every CCNC
+  car with openpilot's 0x161 (update_ccnc), not only the GV70.
+  msg_161: camera_frame, the camera's frame less the lead-departure alert we hide. cue: the red/green-light cue to show (cluster_cue,
+  which also decides the 0x162 vibration). passthrough_lat: openpilot does not own the lateral axis this frame (the car's own lane-keeping
+  nudge steers), so the camera's own dash fields for it are kept as received.
+  camera_lfa_on: the car's own LFA is on but cannot steer (openpilot steering is off and the panda blocks its lane centering): its icon is
+  shown grey, never green, while openpilot's lateral state is off. out: CarState (blind spots, speed, steering angle) and cc: CarControl
+  (openpilot's lane change) for the lane-change picture; msg_1b5: the camera's lane positions. break_chime_tail: "Consider taking a break"
+  showed within BREAK_CHIME_TAIL_FRAMES."""
+  if passthrough_lat:
+    values.update({k: msg_161[k] for k in UPSTREAM_LATERAL_161})
+  elif lat_active or paused:
+    values.update(lateral_dash(lat_active, hud_control, out, msg_1b5, cc))
+  else:
+    values.update({"LKA_ICON": 3, "LFA_ICON": 1 if camera_lfa_on else 0, "LANELINE_LEFT": LANELINE_GRAY, "LANELINE_RIGHT": LANELINE_GRAY,
+                   "CENTERLINE": 0, "LCA_LEFT_ICON": LCA_HIDDEN, "LCA_RIGHT_ICON": LCA_HIDDEN})
+
+  # upstream mutes SOUNDS_2 whenever ALERTS_2 is 0 ("Consider taking a break" and its chime, which outlasts the alert by ~30 s with ALERTS_2
+  # 0): only in the BREAK_CHIME_TAIL_FRAMES after the alert here, so outside that window a stock chime without ALERTS_2 text still sounds,
+  # e.g. "Leading vehicle is driving away" (ALERTS_5 11 + SOUNDS_2 2)
+  if msg_161["ALERTS_2"] == 0 and not break_chime_tail:
+    values["SOUNDS_2"] = msg_161["SOUNDS_2"]
+
+  if long_enabled:
+    # the camera's pop-up shows its own gap (it reaches 4 and drifts from the 3 personalities), never openpilot's: replaced by ours, also
+    # with main on
+    alerts_3 = msg_161["ALERTS_3"]
+    if ALERTS_3_DISTANCE_1 <= alerts_3 <= ALERTS_3_DISTANCE_4:
+      alerts_3 = 0
+    if (enabled or main_cruise_enabled) and show_distance_bars and not alerts_3:
+      alerts_3 = ALERTS_3_DISTANCE_1 - 1 + hud_control.leadDistanceBars
+    values.update({
+      "ALERTS_3": alerts_3,
+      "DISTANCE": hud_control.leadDistanceBars if enabled or main_cruise_enabled else 0,
+      "HDA_ICON": msg_161["HDA_ICON"],  # the camera's own
+    })
+
+  # last, after the suppressions above
+  if cue in CCNC_CLUSTER_ALERTS:
+    alert_field, alert, sound_field, sound = CCNC_CLUSTER_ALERTS[cue]
+    values.update({alert_field: alert, sound_field: sound})
+
+
 def create_ccnc_0x161(packer, CAN, frame, msg_161, enabled, lat_active, paused, long_enabled, main_cruise_enabled, gas_override,
-                      hud_control, set_speed, v_ego, lead_visible, show_distance_bars):
+                      hud_control, set_speed, v_ego, lead_visible, show_distance_bars, cue=None, passthrough_lat=False, camera_lfa_on=False,
+                      *, out, cc, msg_1b5=None, break_chime_tail=False):
+  """Upstream's frame, then fork_0x161. msg_161 must be camera_frame's (the lead-departure alert we hide already taken out)."""
   values = msg_161.copy()
 
   values.update({
@@ -102,10 +270,13 @@ def create_ccnc_0x161(packer, CAN, frame, msg_161, enabled, lat_active, paused, 
       "TARGET_DISTANCE": target_distance if enabled else TARGET_DISTANCE_MAX,
     })
 
+  fork_0x161(values, msg_161, enabled, lat_active, paused, long_enabled, main_cruise_enabled, hud_control, show_distance_bars, cue,
+             passthrough_lat, camera_lfa_on, out=out, cc=cc, msg_1b5=msg_1b5, break_chime_tail=break_chime_tail)
   return packer.make_can_msg("CCNC_0x161", CAN.ECAN, values)
 
 
-def create_ccnc_0x162(packer, CAN, msg_162, enabled, long_enabled, main_cruise_enabled, gas_override, lead_visible, lead_distance):
+def create_ccnc_0x162(packer, CAN, msg_162, enabled, long_enabled, main_cruise_enabled, gas_override, lead_visible, lead_distance, cue=None):
+  """cue: the red/green-light cue this frame's 0x161 shows (cluster_cue): the steering wheel vibrates with it."""
   values = msg_162.copy()
 
   if long_enabled:
@@ -114,6 +285,9 @@ def create_ccnc_0x162(packer, CAN, msg_162, enabled, long_enabled, main_cruise_e
       "LEAD_DISTANCE": min(TARGET_DISTANCE_MAX, max(0.0, lead_distance)) if lead_visible else TARGET_DISTANCE_MAX,
       "LEAD_LATERAL": 0,
     })
+
+  if cue in CCNC_CLUSTER_ALERTS:
+    values["VIBRATE"] = 1
 
   return packer.make_can_msg("CCNC_0x162", CAN.ECAN, values)
 
@@ -235,6 +409,9 @@ class CcncCarController:
   lead_distance: float
   lead_visible: bool
   cancel_counter: int
+  cluster_alert: structs.CarControlSP.ClusterAlert  # ClusterAlertCarController
+  takeover: TakeoverFilter  # CarController
+  lat_unsent: bool  # CarController
 
   def __init__(self, CP, CP_SP):
     self.handback = None  # CameraHandback on the GV70 (CAMERA_HANDBACK), set by the car controller
@@ -245,9 +422,11 @@ class CcncCarController:
                                      CP.flags & HyundaiFlags.CANFD_ALT_BUTTONS)
     self.lead_distance_filter = FirstOrderFilter(TARGET_DISTANCE_MAX, LEAD_FILTER_RC, 5 * DT_CTRL, initialized=False)
     self.lead_distance_bars_last = None
-    self.distance_bar_frame = 0
+    self.enabled_last = False
+    self.distance_bar_frame = None
     self.main_button_engage = bool(CP_SP.safetyParam & HyundaiSafetyFlagsSP.MAIN_BUTTON_ENGAGE)
     self.long_main = LongMain()
+    self.break_alert_frame = None  # the last frame the camera showed "Consider taking a break"
 
   def create_alt_button_msgs(self, CS, CC):
     can_sends = []
@@ -293,9 +472,12 @@ class CcncCarController:
       can_sends.append(create_ccnc_mdps(self.packer, self.CAN, CS.mdps, CS.lfa_alt if self.lfa_alt_steering else None))
 
     if self.CP.openpilotLongitudinalControl:
-      if not CC.enabled or CC.hudControl.leadDistanceBars != self.lead_distance_bars_last:
+      # the pop-up shows for 4 s after a personality change (main on or engaged) and after engaging, as the camera's own did
+      bars = CC.hudControl.leadDistanceBars
+      if (self.lead_distance_bars_last is not None and bars != self.lead_distance_bars_last) or (CC.enabled and not self.enabled_last):
         self.distance_bar_frame = self.frame
-      self.lead_distance_bars_last = CC.hudControl.leadDistanceBars
+      self.lead_distance_bars_last = bars
+      self.enabled_last = CC.enabled
 
       if self.main_button_engage:
         self.long_main.update(bool(CS.cruise_buttons_msg.get("NORMAL_CRUISE_MAIN_BTN")), CS.main_cruise_enabled, CS.speed_limiter_request,
@@ -316,16 +498,39 @@ class CcncCarController:
           self.lead_distance_filter.update(self.lead_distance)
 
     if self.frame % 5 == 0:
-      lat_active = self.mads.lat_active if self.mads.enable_mads else CC.enabled
-      paused = self.mads.enable_mads and self.mads.paused
+      lat_active, paused, long_enabled_icons = self.dash_states(CS, CC)
       set_speed = self._get_set_speed(CS.out.vCruiseCluster, CS.is_metric)
 
-      can_sends.append(create_ccnc_0x161(self.packer, self.CAN, self.frame, CS.msg_161, CC.enabled, lat_active, paused,
-                                         self.CP.openpilotLongitudinalControl, CS.main_cruise_enabled, CC.cruiseControl.override,
+      # the camera's own lateral fields while its nudge steers and openpilot's lateral axis is off, a grey wheel while its (blocked) LFA is on
+      passthrough_lat = not self.send_lat and not lat_active and not paused
+      camera_lfa_on = bool(self.handback and self.handback.lka_window.lfa_on)
+      if CS.msg_161["ALERTS_2"] == ALERTS_2_TAKE_A_BREAK:
+        self.break_alert_frame = self.frame
+      break_chime_tail = self.break_alert_frame is not None and self.frame - self.break_alert_frame < BREAK_CHIME_TAIL_FRAMES
+
+      stock_161 = camera_frame(CS.msg_161, long_enabled_icons, self.CP.openpilotLongitudinalControl)
+      cue = cluster_cue(stock_161, self.cluster_alert)
+      main_shown = self.main_shown(CS)
+      can_sends.append(create_ccnc_0x161(self.packer, self.CAN, self.frame, stock_161, long_enabled_icons, lat_active, paused,
+                                         self.CP.openpilotLongitudinalControl, main_shown, CC.cruiseControl.override,
                                          CC.hudControl, set_speed, CS.out.vEgo, self.lead_visible,
-                                         self.frame - self.distance_bar_frame < 400))
-      can_sends.append(create_ccnc_0x162(self.packer, self.CAN, CS.msg_162, CC.enabled, self.CP.openpilotLongitudinalControl,
-                                         CS.main_cruise_enabled, CC.cruiseControl.override, self.lead_visible,
-                                         self.lead_distance_filter.x))
+                                         self.distance_bar_frame is not None and self.frame - self.distance_bar_frame < 400, cue,
+                                         passthrough_lat, camera_lfa_on, out=CS.out, cc=CC, msg_1b5=CS.msg_1b5,
+                                         break_chime_tail=break_chime_tail))
+      can_sends.append(create_ccnc_0x162(self.packer, self.CAN, CS.msg_162, long_enabled_icons, self.CP.openpilotLongitudinalControl,
+                                         main_shown, CC.cruiseControl.override, self.lead_visible,
+                                         self.lead_distance_filter.x, cue))
 
     return can_sends
+
+  def dash_states(self, CS, CC):
+    """(lat_active, lat_paused, cruise_shown) for the dash: what each axis is really doing, independent of the other. A steering fault is not a
+    pause (wheel hidden, not grey), and a faulted ACC shows no cruise at all. Green only while an ACTIVE 0xCB goes out: a driver takeover, or a
+    cycle where nothing steers (gain 0, a request the panda would reject), is a grey wheel."""
+    lat_active = self.mads.lat_active if self.mads.enable_mads else CC.enabled
+    paused = self.mads.enable_mads and self.mads.paused
+    if not lat_active and (CS.out.steerFaultTemporary or CS.out.steerFaultPermanent):
+      paused = False
+    if CC.latActive and (self.takeover.paused or self.lat_unsent):
+      lat_active, paused = False, True
+    return lat_active, paused, bool(CC.enabled and not CS.out.accFaulted)

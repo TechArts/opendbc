@@ -387,7 +387,8 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
       msgs.append(("EMS_01_10ms", math.nan))
     return {
       Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], msgs, CanBus(CP).ECAN),
-      Bus.cam: CANParser(DBC[CP.carFingerprint][Bus.pt], [], CanBus(CP).CAM),
+      # the camera's lane positions only feed the dash's lane-change picture: optional, NaN as above (never makes canValid false)
+      Bus.cam: CANParser(DBC[CP.carFingerprint][Bus.pt], [("FR_CMR_03_50ms", math.nan)], CanBus(CP).CAM),
     }
 
   def get_can_parsers(self, CP, CP_SP):
