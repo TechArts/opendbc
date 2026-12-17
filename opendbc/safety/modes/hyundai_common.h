@@ -17,9 +17,15 @@ enum {
   HYUNDAI_PARAM_SP_HAS_LDA_BUTTON = 4,
   HYUNDAI_PARAM_SP_NON_SCC = 8,
   HYUNDAI_PARAM_SP_CCNC = 16,
+  HYUNDAI_PARAM_SP_MAIN_BUTTON_ENGAGE = 32,
   HYUNDAI_PARAM_SP_CANFD_LFA_ALT_STEER = 64,
   HYUNDAI_PARAM_SP_CANFD_ANGLE_STEERING = 128,
 };
+
+// main-button engage: the camera's own MainMode_ACC (bus 2 0x1A0) is the single source of truth for main cruise. A rising edge of it with a main
+// press near it (either order) enters controls; a camera main change without a press, or a press the camera ignores, enters nothing.
+// State: safety.hyundai_main_press_*, safety.hyundai_camera_main_*
+static const uint32_t HYUNDAI_MAIN_PRESS_WINDOW_US = 500000U;
 
 static void hyundai_common_init(uint16_t param) {
   const uint16_t HYUNDAI_PARAM_EV_GAS = 1;
@@ -50,6 +56,7 @@ static void hyundai_common_init(uint16_t param) {
   safety.hyundai_acc_main_on_prev = false;
   safety.hyundai_acc_main_on_tx = false;
   safety.hyundai_acc_main_on_mismatches = 0U;
+  safety_setup.hyundai_long_main_button_engage = false;
 
 #ifdef ALLOW_DEBUG
   const uint16_t HYUNDAI_PARAM_LONGITUDINAL = 4;
@@ -74,6 +81,56 @@ static void hyundai_common_cruise_state_check(const bool cruise_engaged) {
   safety.cruise_engaged_prev = cruise_engaged;
 }
 
+// main-button engage: the camera's raw MainMode_ACC is only an availability input. acc_main_on (what MADS and the SET/RES / pause-key rules see)
+// is the driver-qualified main state: it turns on when a camera main rise pairs with a driver main press and off when the camera's main falls
+static void hyundai_common_main_pair(void) {
+  safety.acc_main_on = true;
+  enter_controls();
+  safety.hyundai_main_press_valid = false;  // single use: neither token can pair again
+  safety.hyundai_camera_main_rise_valid = false;
+}
+
+// main-button engage: the pause key (CANCEL) is a pause/resume toggle like the stock cruise. A press that starts with controls off and main on
+// resumes controls on its release (like RES); a press that starts with controls on only exits them (safety.hyundai_cancel_resume_armed).
+// The resume request lives only for one uninterrupted hold. A brake press, a main change (off, or off and on again) or a lag fault
+// (safety_rx_checks_invalid) while the key is down cancels it: the release then only pauses, the driver has to start a new press. A lost
+// heartbeat re-initializes the safety (init resets the request). The heartbeat engaged-mismatch counts are not part of this: openpilot cannot see them
+// The SET/RES enter runs before this (the armed decision sees it) and the CANCEL exit after it (the release branches never meet a CANCEL)
+static void hyundai_common_main_button_engage_buttons(const uint8_t cruise_button, const bool main_button) {
+  if (safety.safety_rx_checks_invalid) {
+    safety.hyundai_cancel_resume_armed = false;
+  }
+
+  if (cruise_button == HYUNDAI_BTN_CANCEL) {
+    if (safety.cruise_button_prev != HYUNDAI_BTN_CANCEL) {
+      safety.hyundai_cancel_resume_armed = !safety.controls_allowed && safety.acc_main_on;  // decided once, at the start of the press
+    }
+    // a pending engage pairing does not survive a CANCEL: a late camera response must not engage without a driver action
+    safety.hyundai_main_press_valid = false;
+    safety.hyundai_camera_main_rise_valid = false;
+  } else {
+    // a pause-key press that started with controls off resumes them on its release, if main is still on and the brake is
+    // not held (openpilot does not engage on a held brake either)
+    if (safety.cruise_button_prev == HYUNDAI_BTN_CANCEL) {
+      if (safety.hyundai_cancel_resume_armed && safety.acc_main_on && !safety.brake_pressed) {
+        enter_controls();
+      }
+      safety.hyundai_cancel_resume_armed = false;
+    }
+
+    // the press only marks the engage request, the camera's main state does the rest (hyundai_common_camera_main_update)
+    if (main_button && !safety.hyundai_main_button_prev) {
+      const uint32_t now = safety_ts;
+      safety.hyundai_main_press_valid = true;
+      safety.hyundai_main_press_ts = now;
+      if (safety.hyundai_camera_main_raw && safety.hyundai_camera_main_rise_valid &&
+          (safety_get_ts_elapsed(now, safety.hyundai_camera_main_rise_ts) <= HYUNDAI_MAIN_PRESS_WINDOW_US)) {
+        hyundai_common_main_pair();  // the camera reacted before this press was seen
+      }
+    }
+  }
+}
+
 static void hyundai_common_cruise_buttons_check(const uint8_t cruise_button, const bool main_button) {
   if ((cruise_button == HYUNDAI_BTN_RESUME) || (cruise_button == HYUNDAI_BTN_SET) || (cruise_button == HYUNDAI_BTN_CANCEL) || main_button) {
     safety.hyundai_last_button_interaction = 0U;
@@ -82,11 +139,15 @@ static void hyundai_common_cruise_buttons_check(const uint8_t cruise_button, con
   }
 
   if (safety_setup.hyundai_longitudinal) {
-    // enter controls on falling edge of resume or set
+    // enter controls on falling edge of resume or set. With main-button engage a release with main off must not arm controls
     bool set = (cruise_button != HYUNDAI_BTN_SET) && (safety.cruise_button_prev == HYUNDAI_BTN_SET);
     bool res = (cruise_button != HYUNDAI_BTN_RESUME) && (safety.cruise_button_prev == HYUNDAI_BTN_RESUME);
-    if (set || res) {
+    if ((set || res) && (safety.acc_main_on || !safety_setup.hyundai_long_main_button_engage)) {
       enter_controls();
+    }
+
+    if (safety_setup.hyundai_long_main_button_engage) {
+      hyundai_common_main_button_engage_buttons(cruise_button, main_button);
     }
 
     // exit controls on cancel press
@@ -95,7 +156,8 @@ static void hyundai_common_cruise_buttons_check(const uint8_t cruise_button, con
     }
 
     // toggle main cruise state on rising edge of main cruise button
-    if (main_button && !safety.hyundai_main_button_prev && safety_setup.hyundai_longitudinal_main_cruise_toggleable) {
+    if (main_button && !safety.hyundai_main_button_prev && safety_setup.hyundai_longitudinal_main_cruise_toggleable &&
+        !safety_setup.hyundai_long_main_button_engage) {
       safety.acc_main_on = !safety.acc_main_on;
     }
 
@@ -105,6 +167,31 @@ static void hyundai_common_cruise_buttons_check(const uint8_t cruise_button, con
 
     safety.cruise_button_prev = cruise_button;
     safety.hyundai_main_button_prev = main_button;
+  }
+}
+
+static void hyundai_common_camera_main_update(const bool camera_main) {
+  const uint32_t now = safety_ts;
+  const bool rising = camera_main && !safety.hyundai_camera_main_raw;
+  const bool falling = !camera_main && safety.hyundai_camera_main_raw;
+  safety.hyundai_camera_main_raw = camera_main;
+
+  if (rising || falling) {
+    safety.hyundai_cancel_resume_armed = false;  // main changed during a pause-key hold
+  }
+
+  if (rising) {
+    safety.hyundai_camera_main_rise_valid = true;
+    safety.hyundai_camera_main_rise_ts = now;
+    if (safety.hyundai_main_press_valid && (safety_get_ts_elapsed(now, safety.hyundai_main_press_ts) <= HYUNDAI_MAIN_PRESS_WINDOW_US)) {
+      hyundai_common_main_pair();
+    }
+  }
+  if (falling) {
+    safety.acc_main_on = false;
+    exit_controls();  // lateral stays with MADS (main off keeps lateral)
+    safety.hyundai_main_press_valid = false;
+    safety.hyundai_camera_main_rise_valid = false;
   }
 }
 

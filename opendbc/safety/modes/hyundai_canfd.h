@@ -93,7 +93,8 @@ static void hyundai_canfd_rx_hook(const CANPacket_t *msg) {
     uint8_t cruise_button = 0U;
     if (msg_matches(msg, 0x1cfU, pt_bus)) {
       cruise_button = msg->data[2] & 0x7U;
-      main_button = GET_BIT(msg, 19U);
+      // a long MAIN sends only NORMAL_CRUISE_MAIN_BTN (bit 21, GV70 CCNC): with main-button engage it is the same driver MAIN press
+      main_button = GET_BIT(msg, 19U) || (safety_setup.hyundai_long_main_button_engage && GET_BIT(msg, 21U));
       safety.mads_button_press = GET_BIT(msg, 23U) ? MADS_BUTTON_PRESSED : MADS_BUTTON_NOT_PRESSED;
     } else {
       cruise_button = (msg->data[4] >> 4) & 0x7U;
@@ -117,6 +118,9 @@ static void hyundai_canfd_rx_hook(const CANPacket_t *msg) {
   // brake press
   if (msg_matches(msg, 0x175U, pt_bus)) {
     safety.brake_pressed = GET_BIT(msg, 81U);
+    if (safety.brake_pressed) {
+      safety.hyundai_cancel_resume_armed = false;  // a brake press during a pause-key hold cancels the resume, also when released again before the key
+    }
   }
 
   // vehicle moving
@@ -140,6 +144,10 @@ static void hyundai_canfd_rx_hook(const CANPacket_t *msg) {
     hyundai_common_cruise_state_check(cruise_engaged);
     safety.acc_main_on = GET_BIT(msg, 66U);
   }
+  if (msg_matches(msg, 0x1a0U, scc_bus) && safety_setup.hyundai_longitudinal && safety_setup.hyundai_long_main_button_engage) {
+    hyundai_common_camera_main_update(GET_BIT(msg, 66U));
+  }
+
 
   hyundai_common_reset_acc_main_on_mismatches();
 }
@@ -284,8 +292,10 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
       tx = false;
     }
 
-    safety.hyundai_acc_main_on_tx = GET_BIT(msg, 66U);
-    hyundai_common_acc_main_on_sync();
+    if (!safety_setup.hyundai_long_main_button_engage) {  // there the camera's main state is the only source, nothing to compare
+      safety.hyundai_acc_main_on_tx = GET_BIT(msg, 66U);
+      hyundai_common_acc_main_on_sync();
+    }
   }
 
   return tx;
@@ -372,6 +382,12 @@ static safety_config hyundai_canfd_init(uint16_t param) {
   safety_setup.hyundai_canfd_lfa_alt_steer = GET_FLAG(safety_setup.current_safety_param_sp, HYUNDAI_PARAM_SP_CANFD_LFA_ALT_STEER) &&
                                              safety_setup.hyundai_canfd_angle_steering && !safety_setup.hyundai_canfd_lka_steer_msg &&
                                              safety_setup.hyundai_camera_scc && safety_setup.hyundai_ccnc;
+  // main button engage: the camera's main state engages openpilot longitudinal; only valid with the CCNC LFA_ALT camera-SCC long config
+  safety_setup.hyundai_long_main_button_engage = GET_FLAG(safety_setup.current_safety_param_sp, HYUNDAI_PARAM_SP_MAIN_BUTTON_ENGAGE) &&
+                                                 safety_setup.hyundai_canfd_lfa_alt_steer && safety_setup.hyundai_longitudinal &&
+                                                 !safety_setup.hyundai_canfd_alt_buttons;
+  // the main button is the cruise button on this config, so main off ends cruise only
+  safety_setup.mads_main_off_keeps_lateral = safety_setup.hyundai_long_main_button_engage;
 
   const bool ice_gas = !safety_setup.hyundai_ev_gas_signal && !safety_setup.hyundai_hybrid_gas_signal;
 
@@ -429,7 +445,25 @@ static safety_config hyundai_canfd_init(uint16_t param) {
         {0xEA,  2, 24, .check_relay = true},  // MDPS
       };
 
-      if (safety_setup.hyundai_canfd_alt_buttons) {
+      // main-button engage follows the camera's own MainMode_ACC (bus 2 0x1A0), so that frame must be a checked rx message
+      static const RxCheck hyundai_canfd_long_camera_main_rx_checks[] = {
+        HYUNDAI_CANFD_EV_HYBRID_GAS_ADDR_CHECK(0)
+        HYUNDAI_CANFD_STD_BUTTONS_RX_CHECKS(0)
+        HYUNDAI_CANFD_SCC_ADDR_CHECK(2)
+      };
+
+      static const RxCheck hyundai_canfd_long_camera_main_ice_rx_checks[] = {
+        HYUNDAI_CANFD_ICE_GAS_ADDR_CHECK(0)
+        HYUNDAI_CANFD_STD_BUTTONS_RX_CHECKS(0)
+        HYUNDAI_CANFD_SCC_ADDR_CHECK(2)
+      };
+      if (safety_setup.hyundai_long_main_button_engage) {
+        if (ice_gas) {
+          SET_RX_CHECKS(hyundai_canfd_long_camera_main_ice_rx_checks, ret);
+        } else {
+          SET_RX_CHECKS(hyundai_canfd_long_camera_main_rx_checks, ret);
+        }
+      } else if (safety_setup.hyundai_canfd_alt_buttons) {
         if (ice_gas) {
           SET_RX_CHECKS(hyundai_canfd_alt_buttons_long_ice_rx_checks, ret);
         } else {

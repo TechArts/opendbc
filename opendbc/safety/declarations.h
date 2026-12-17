@@ -356,6 +356,14 @@ typedef struct {
   // sunnypilot
   int gas_interceptor_prev;
 
+  // Hyundai main-button engage, see modes/hyundai_common.h
+  bool hyundai_main_press_valid;
+  uint32_t hyundai_main_press_ts;
+  bool hyundai_camera_main_rise_valid;
+  uint32_t hyundai_camera_main_rise_ts;
+  bool hyundai_camera_main_raw;       // the camera's MainMode_ACC as received; acc_main_on is the driver-qualified state
+  bool hyundai_cancel_resume_armed;
+
   // Hyundai CAN FD LFA_ALT: openpilot sent its own MDPS copy to the camera, see modes/hyundai_canfd.h
   bool hyundai_canfd_mdps_tx;
 
@@ -431,6 +439,9 @@ typedef struct {
   bool hyundai_canfd_angle_steering;
   bool hyundai_canfd_lfa_alt_steer;
   uint8_t hyundai_canfd_angle_model_id;
+  bool hyundai_long_main_button_engage;  // the camera's main state engages openpilot longitudinal (set by the CAN FD init)
+
+  bool mads_main_off_keeps_lateral;  // acc_main falling edge does not end lateral (set by the brand mode init)
 
   bool subaru_stop_and_go;
 

@@ -79,7 +79,8 @@ inline void m_update_control_state(void) {
   }
 
   // Primary control blockers - these prevent any further control processing
-  if (safety.m_mads_state.acc_main.transition == MADS_EDGE_FALLING) {
+  // brands where the main button is only the cruise engage/disengage button keep lateral on main off
+  if ((safety.m_mads_state.acc_main.transition == MADS_EDGE_FALLING) && !safety_setup.mads_main_off_keeps_lateral) {
     mads_exit_controls(MADS_DISENGAGE_REASON_ACC_MAIN_OFF);
     allowed = false;  // No matter what, no further control processing on this cycle
   }
