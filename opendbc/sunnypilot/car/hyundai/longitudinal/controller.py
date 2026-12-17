@@ -51,6 +51,10 @@ class LongitudinalController:
     self.comfort_band_upper = 0.0
     self.comfort_band_lower = 0.0
     self.stopping = False
+    self.standstill = False
+    # the planner may enter stopping while still rolling, so the 1 s stopping timer can run out before standstill;
+    # keep the brake request until it stands still instead of letting aReq rise to 0
+    self.brake_until_standstill = bool(CP_SP.flags & HyundaiFlagsSP.SOFT_STOP)
 
   @property
   def enabled(self) -> bool:
@@ -191,8 +195,8 @@ class LongitudinalController:
       self.accel_last = 0.0
       return
 
-    # Force zero acceleration during stopping
-    if self.stopping:
+    # Force zero acceleration during stopping (the GV70 only once it stands still)
+    if self.stopping and (self.standstill or not self.brake_until_standstill):
       self.desired_accel = 0.0
     else:
       self.desired_accel = float(np.clip(self.accel_cmd, CarControllerParams.ACCEL_MIN, CarControllerParams.ACCEL_MAX))
@@ -253,6 +257,7 @@ class LongitudinalController:
     actuators = CC.actuators
     long_control_state = actuators.longControlState
     self.accel_cmd = CC.actuators.accel
+    self.standstill = CS.out.standstill
 
     self.get_stopping_state(actuators)
     self.calculate_jerk(CC, CS, long_control_state)

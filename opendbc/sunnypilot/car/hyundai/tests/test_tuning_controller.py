@@ -39,6 +39,7 @@ class CC:
 class Out:
   vEgo: float = 0.0
   aEgo: float = 0.0
+  standstill: bool = False
 
 
 @dataclass
@@ -132,6 +133,34 @@ class TestLongitudinalTuningController(unittest.TestCase):
     self.controller.stopping = True
     self.controller.calculate_accel(self.CC)
     self.assertEqual(self.controller.desired_accel, 0.0)
+
+  def test_soft_stop_brakes_until_standstill(self):
+    # with SOFT_STOP (GV70) the planner may enter stopping while still rolling: when the 1 s stopping timer runs out (StopReq) while the
+    # car still rolls, the brake request must stay; it goes to 0 only at standstill. Other cars keep the forced 0.
+    for soft_stop, rolling_accel in ((True, -1.2), (False, 0.0)):
+      with self.subTest(soft_stop=soft_stop):
+        cp_sp = structs.CarParamsSP(flags=self.CP_SP.flags | (HyundaiFlagsSP.SOFT_STOP if soft_stop else 0))
+        controller = LongitudinalController(CP(), cp_sp)
+        self.CC.actuators.accel = -1.2
+        self.CC.actuators.longControlState = LongCtrlState.stopping
+        self.CS.out.vEgo, self.CS.out.standstill = 0.5, False
+        controller.long_control_state_last = LongCtrlState.pid
+        for _ in range(25):  # 20 Hz: > 1 s in stopping
+          controller.update_longitudinal(self.CC, self.CS)
+        self.assertTrue(controller.tuning.stopping)
+        self.assertEqual(controller.desired_accel, rolling_accel)
+        if rolling_accel < 0:
+          self.assertLess(controller.actual_accel, -0.5)
+
+        self.CS.out.vEgo, self.CS.out.standstill = 0.0, True
+        controller.update_longitudinal(self.CC, self.CS)
+        self.assertEqual(controller.desired_accel, 0.0)
+
+  def test_soft_stop_only_on_gv70(self):
+    from opendbc.car.hyundai.tests.gv70 import car_params
+    from opendbc.car.hyundai.values import CAR
+    for candidate, want in ((CAR.GENESIS_GV70_2ND_GEN, True), (CAR.KIA_EV6, False)):
+      self.assertEqual(bool(car_params(candidate)[1].flags & HyundaiFlagsSP.SOFT_STOP), want, candidate)
 
   def test_calc_comfort_band(self):
     stock_decels_list = [-3.5, -2.5, -1.5, -1.0, -0.5, -0.05]
