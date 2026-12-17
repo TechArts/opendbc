@@ -237,6 +237,8 @@ class CarInterface(CarInterfaceBase):
       ret.safetyParam |= HyundaiSafetyFlagsSP.CANFD_LFA_ALT_STEER
 
     if gv70_lfa_alt(stock_cp, ret):
+      ret.flags |= HyundaiFlagsSP.SOFT_STOP.value
+
       if not stock_cp.flags & HyundaiFlags.CANFD_ALT_BUTTONS:
         # camera SCC with openpilot longitudinal: the camera's main state engages openpilot cruise (same conditions as the panda)
         if stock_cp.openpilotLongitudinalControl:
