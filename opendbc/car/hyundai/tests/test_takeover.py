@@ -620,6 +620,684 @@ class TestCurveTakeover(unittest.TestCase):
     self.assertFalse(g.opposing)  # straight: no curve sign
 
 
+class TestBlockedResumeRoute39(unittest.TestCase):
+  """Route 39 29:19.6: the blinker pause ends at 4.76 m/s with the wheel at -216 deg (past the guard's 170 deg). The guard pulled the request to
+  -170, 46 deg from the wheel; the panda rejected all 50 frames (no 0xCB reached the car for 0.52 s), the EPS faulted, the icon was green.
+  Closed loop against the real panda safety (libsafety)."""
+
+  V, WHEEL, MODEL = 4.76, -216.0, -253.0
+  ADDR = 0xCB
+
+  def setUp(self):
+    from opendbc.safety.tests.common import CANPackerSafety
+    from opendbc.safety.tests.libsafety import libsafety_py
+    self.libsafety_py = libsafety_py
+    self.packer = CANPackerSafety("hyundai_canfd_generated")
+    self.safety = libsafety_py.libsafety
+    self.cc, self.cs = _carcontroller(150, curve_hold=True)
+    self._start_safety()
+    self.t = 0
+
+  def tearDown(self):
+    stop_panda(self)
+
+  def _start_safety(self):
+    """The panda in the controller's own configuration (SP flags with the angle model id, and the car's param), lateral allowed."""
+    self.safety = start_panda(self.cc.CP, self.cc.CP_SP)
+    self.safety.set_controls_allowed(True)
+    self.safety.set_controls_allowed_lateral(True)
+
+  def _frame(self, lat_active, angle, model=None, v=None, wheel_counts=None, extra_counts=(), v_ego=None, torque=0.0, pressed=False, fault=False):
+    """One controller cycle into the real panda. Returns (0xCB frames, accepted, active, icon, request angle). extra_counts: wheel-speed RX frames
+    the panda gets before this cycle's one, which the controller never reads."""
+    v = self.V if v is None else v
+    self.t += 10000
+    self.safety.set_timer(self.t)
+    wheels = {f"WHL_Spd{p}Val": v * 3.6 for p in ("FL", "FR", "RL", "RR")}
+    if wheel_counts is not None:  # raw 0.03125 kph counts per wheel as on the bus; vEgoRaw is their mean, as the car state computes it
+      wheels = _wheel_speeds(wheel_counts)
+      v = sum(wheel_counts) / 4 * 0.03125 / 3.6
+    for extra in extra_counts:
+      self.safety.safety_rx_hook(self.packer.make_can_msg_safety("WHEEL_SPEEDS", 0, _wheel_speeds(extra)))
+    self.safety.safety_rx_hook(self.packer.make_can_msg_safety("WHEEL_SPEEDS", 0, wheels))
+    self.safety.safety_rx_hook(self.packer.make_can_msg_safety("MDPS", 0, {"MDPS_EstStrAnglVal": angle}))
+    self.cs.out = structs.CarState(vEgo=v if v_ego is None else v_ego, vEgoRaw=v, steeringTorque=torque, steeringPressed=pressed,
+                                 steerFaultTemporary=fault, steeringAngleDeg=angle)
+    self.cs.mdps = {"MDPS_ADASAciActvSta_Lv2": 1}
+    self.cs.lfa_alt = {"COUNTER": 100, "ADAS_ActvACILvl2Sta": 2}
+    self.cs.msg_161, self.cs.msg_162, self.cs.msg_1b5 = (dbc_defaults(m) for m in ("CCNC_0x161", "CCNC_0x162", "FR_CMR_03_50ms"))
+    self.cs.main_cruise_enabled = True
+    self.cs.cruise_info = {"COUNTER": 50, "ACC_ObjDist": 0, "ACC_ObjRelSpd": 0}
+    self.cc.tuning = SimpleNamespace(stopping=False, actual_accel=0.0, jerk_lower=0.5, jerk_upper=0.5)
+    CC = structs.CarControl(latActive=lat_active, enabled=lat_active)
+    CC.actuators.steeringAngleDeg = self.MODEL if model is None else model
+    act, sends = self.cc.update(CC.as_reader(), structs.CarControlSP(), self.cs, 0)
+    cb = [s for s in sends if s[0] == self.ADDR]
+    accepted = [bool(self.safety.safety_tx_hook(self.libsafety_py.make_CANPacket(s[0], s[2], s[1]))) for s in cb]
+    active = [(bytes(s[1])[3] >> 4) == 2 for s in cb]
+    lat_active_icon, lat_paused_icon, _ = self.cc.dash_states(self.cs, CC.as_reader())
+    icon = ICON_ACTIVE if lat_active_icon else ICON_PAUSED if lat_paused_icon else ICON_OFF
+    return cb, accepted, active, icon, act.steeringAngleDeg
+
+  def _replay(self, wheel_at, wheel0=None, model=None, v=None, frames=200):
+    """Blinker pause (100 frames inactive), then lateral comes back; wheel_at(i) is the measured angle at resume frame i.
+    Every frame: one 0xCB, accepted, green icon only with an ACTIVE frame. Returns [(active, request angle, icon)] of the resume frames."""
+    wheel0 = self.WHEEL if wheel0 is None else wheel0
+    for _ in range(100):
+      cb, ok, active, _, _ = self._frame(False, wheel0, model, v)
+      self.assertEqual((len(cb), ok, active), (1, [True], [False]))
+    out = []
+    for i in range(frames):
+      cb, ok, active, icon, req = self._frame(True, wheel_at(i), model, v)
+      self.assertEqual(len(cb), 1, f"frame {i}: TX gap")
+      self.assertEqual(ok, [True], f"frame {i}: the panda rejected the frame")
+      if icon == ICON_ACTIVE:
+        self.assertEqual(active, [True], f"frame {i}: icon green without an ACTIVE frame")
+      out.append((active[0], req, icon))
+    return out
+
+  def _assert_resume_steps(self, out):
+    """Between consecutive ACTIVE frames of the resume (RESUME_FRAMES) the request never moves more than the resume rate (1 deg/frame)."""
+    for i in range(1, RESUME_FRAMES):
+      if out[i - 1][0] and out[i][0]:
+        self.assertLessEqual(abs(out[i][1] - out[i - 1][1]), 1.0 + 1e-6, f"frame {i}: resume step")
+
+  def _assert_active_steps(self, out):
+    """Between any two consecutive ACTIVE frames the request never moves more than 1 deg."""
+    for i in range(1, len(out)):
+      if out[i - 1][0] and out[i][0]:
+        self.assertLessEqual(abs(out[i][1] - out[i - 1][1]), 1.0 + 1e-6, f"frame {i}: ACTIVE step")
+
+  def test_resume_at_minus_216_stays_inactive_until_the_wheel_leaves_the_region(self):
+    """Route 39 29:19.6: the blinker pause ends at 4.76 m/s with the wheel at -216 deg. Lateral does not start inside the region (route 45): every
+    frame inactive, accepted, grey; once the driver unwinds below 140 deg steering comes back, ACTIVE steps <= 1 deg."""
+    def wheel_at(i):
+      return self.WHEEL if i < 100 else min(-130.0, self.WHEEL + 1.0 * (i - 100))
+    out = self._replay(wheel_at, frames=300)
+    for i, (active, _, _) in enumerate(out):
+      if abs(wheel_at(i)) > 140.0:
+        self.assertFalse(active, f"frame {i}: ACTIVE inside the region")
+    self.assertGreater(sum(a for a, _, _ in out), 20)  # ACTIVE is actually delivered once out of the region
+    self._assert_active_steps(out)
+
+  def _resume_into_the_region(self, sign, wheel_at, v_at, model, wheel0, v0, frames=300, may_pause=False):
+    """Blinker pause, then a resume outside the region (wheel0, v0) that runs into it: the wheel and the speed per frame. Every frame: one 0xCB, accepted.
+    ACTIVE in the region while resuming is always within CONVERGE_DEG of the wheel. Once ACTIVE: no inactive frame and no gain reset, unless may_pause:
+    then an inactive frame must be the latched pause (inactive for the whole hold, no ACTIVE start in the region). Returns [(active, wheel, v, gain)]."""
+    for _ in range(100):
+      cb, ok, active, _, _ = self._frame(False, wheel0, model, v0)
+      self.assertEqual((len(cb), ok, active), (1, [True], [False]))
+    out, started, inactive_run, paused_once = [], False, 0, False
+    for i in range(frames):
+      w, v = wheel_at(i), v_at(i)
+      cb, ok, active, _, req = self._frame(True, w, model, v)
+      self.assertEqual((len(cb), ok), (1, [True]), f"frame {i}: TX gap or rejected frame")
+      gain = self.cc.apply_torque_last
+      in_region = abs(w) > 140.0 and v < 6.0
+      if active[0] and in_region and self.cc.takeover.resuming:
+        self.assertLessEqual(abs(req - w), CONVERGE_DEG + 1e-3, f"sign {sign} frame {i}: request {req:.2f}, {abs(req - w):.2f} deg from the wheel")
+      if started and not active[0]:
+        self.assertTrue(may_pause, f"sign {sign} frame {i} wheel {w:.1f} v {v:.2f}: inactive after ACTIVE (gain was reset)")
+        paused_once = True
+      if active[0]:
+        if started and paused_once:
+          self.assertGreaterEqual(inactive_run, GUARD_FRAMES, f"frame {i}: ACTIVE again after {inactive_run} inactive frames")
+        if not started:
+          self.assertFalse(in_region, f"frame {i}: ACTIVE started inside the region")
+        started = True
+        inactive_run = 0
+        self.assertGreater(gain, 0.0, f"frame {i}: gain reset")
+      else:
+        inactive_run += 1
+      out.append((active[0], w, v, gain))
+    self.assertTrue(started)
+    return out
+
+  def test_resume_crossing_into_the_region_on_the_wheel_angle_keeps_steering(self):
+    """3.2 m/s, resuming at 100 deg with the model far ahead, the wheel unwinds toward 175: it crosses 140 deg ACTIVE, both signs, slow and fast wheel."""
+    for sign in (1, -1):
+      for rate in (0.2, 0.5, 0.9):
+        self.setUp()
+        out = self._resume_into_the_region(sign, lambda i, sign=sign, rate=rate: sign * min(100.0 + rate * i, 175.0), lambda i: 3.2, sign * 175.0,
+                                          sign * 100.0, 3.2)
+        self.assertTrue(any(abs(w) > 140.0 for _, w, _, _ in out) and out[-1][0])
+
+  def test_resume_crossing_into_the_region_on_the_speed_keeps_steering(self):
+    """Wheel 150 deg, resuming at 7 m/s (outside the region, inside the lateral acceleration cap), the car slows through 6 m/s:
+    both signs, slow and fast braking."""
+    for sign in (1, -1):
+      for decel in (0.005, 0.02, 0.05):
+        self.setUp()
+        out = self._resume_into_the_region(sign, lambda i, sign=sign: sign * (150.0 + 0.02 * i), lambda i, decel=decel: max(7.0 - decel * i, 4.0), sign * 160.0,
+                                          sign * 150.0, 7.0, frames=600)
+        self.assertTrue(any(v < 6.0 for _, _, v, _ in out) and out[-1][0])
+
+  def test_resume_braking_and_unwinding_into_the_region(self):
+    """R1 re-review: wheel 174 - 0.9 deg per frame, speed 7 - 0.05 m/s per frame, model 175. The band edge used to retreat faster than the 1 deg resume
+    rate. Inside the region the bound is a hard +-5 deg around the wheel: where the rate-limited band (it cannot narrow faster than the request follows
+    the wheel) is still wider at entry the resume takes the latched pause instead (hold, no ACTIVE start in the region). Realistic braking keeps steering."""
+    for sign in (1, -1):
+      for decel in (0.01, 0.02):  # 1 and 2 m/s^2
+        self.setUp()
+        out = self._resume_into_the_region(sign, lambda i, sign=sign: sign * max(174.0 - 0.9 * i, 100.0), lambda i, decel=decel: max(7.0 - decel * i, 3.0),
+                                           sign * 175.0, sign * 174.0, 7.0, frames=150)
+        self.assertTrue(all(a for a, _, _, _ in out))
+      for decel in (0.05, 0.06):  # 5 and 6 m/s^2: the reviewer's counterexample and beyond
+        self.setUp()
+        self._resume_into_the_region(sign, lambda i, sign=sign: sign * max(174.0 - 0.9 * i, 100.0), lambda i, decel=decel: max(7.0 - decel * i, 3.0),
+                                     sign * 175.0, sign * 174.0, 7.0, frames=250, may_pause=True)
+
+  def test_vehicle_model_limit_while_resuming_near_the_region_latches_the_pause(self):
+    """150 deg at 8 m/s is above the lateral acceleration cap (the vehicle model leaves no request, limit() is not reached): a resume there takes the
+    same latched pause, inactive for the whole hold."""
+    for sign in (1, -1):
+      self.setUp()
+      for _ in range(100):
+        self._frame(False, sign * 150.0, sign * 160.0, 8.0)
+      runs = []
+      for _i in range(60):
+        cb, ok, active, _, _ = self._frame(True, sign * 150.0, sign * 160.0, 8.0)
+        self.assertEqual((len(cb), ok), (1, [True]))
+        runs.append(active[0])
+      self.assertTrue(self.cc.takeover.paused)
+      self.assertFalse(any(runs[:GUARD_FRAMES]), "ACTIVE before the hold ended")
+
+  def test_the_region_bound_is_a_hard_5_deg_whatever_the_band(self):
+    """R1: inside the guard region (under 6 m/s, past 140 deg) a resume request stays within CONVERGE_DEG of the wheel even while the rate-limited band
+    outside it is still wider; a last request further out cannot be inside it: no ACTIVE request, the pause is latched."""
+    f = TakeoverFilter(150, 100, 500, 10)
+    f.resuming, f.band = True, 8.0
+    self.assertEqual(f.limit(160.0, 154.5, 150.0, 5.0), 155.0)  # wheel + 5, not + 8
+    f.resuming, f.band = True, 8.0
+    self.assertIsNone(f.limit(160.0, 157.5, 150.0, 5.0))  # last is 7.5 from the wheel: nothing within 1 deg of it is within 5 deg of the wheel
+    self.assertTrue(f.paused and not f.resuming)
+
+  def test_forced_inactive_while_resuming_near_the_region_latches_the_pause(self):
+    """An empty window while resuming near the region is a takeover-like pause: inactive for at least the hold, no ACTIVE inside the region."""
+    f = TakeoverFilter(150, 100, 500, 10)
+    f.resuming = True
+    self.assertIsNone(f.limit(160.0, 190.0, 150.0, 5.5, backstop=(0.0, 175.0)))  # last 190 is outside the window of any request
+    self.assertTrue(f.paused and not f.resuming)
+    g = TakeoverFilter(150, 100, 500, 10)
+    g.resuming = True
+    self.assertIsNone(g.limit(160.0, 190.0, 50.0, 12.0, backstop=(0.0, 175.0)))  # far from the region: unchanged, no latch
+    self.assertFalse(g.paused)
+
+  def test_random_trajectories_near_the_region_never_reenter_ungated(self):
+    """Random wheel (at most 0.95 deg per frame) and speed (up to 0.06 m/s per frame) near the boundary, resuming, through libsafety: every cycle one
+    accepted 0xCB; an inactive cycle after ACTIVE near the region (past 135 deg, under 6.5 m/s) is followed by at least the hold (500 ms) of inactive, and no
+    ACTIVE start inside the region."""
+    import random
+    for seed in range(40):
+      rng = random.Random(500 + seed)
+      self.setUp()
+      sign = rng.choice((1, -1))
+      wheel, v = rng.uniform(140.0, 178.0), rng.uniform(5.5, 7.0)
+      drift_w, drift_v = rng.uniform(-0.9, 0.3), rng.uniform(-0.06, 0.01)  # a trajectory that tends toward the region, plus noise
+      for _ in range(100):
+        self._frame(False, sign * wheel, sign * wheel, v)
+      prev_active, inactive_run, started = False, 10 ** 6, False
+      for i in range(300):
+        wheel = min(max(wheel + min(max(drift_w + rng.uniform(-0.05, 0.05), -0.95), 0.95), 100.0), 178.0)
+        v = min(max(v + drift_v + rng.uniform(-0.005, 0.005), 3.0), 9.0)
+        model = wheel + rng.uniform(-8.0, 8.0)
+        cb, ok, active, _, req = self._frame(True, sign * wheel, sign * min(model, 175.0), v)
+        self.assertEqual((len(cb), ok), (1, [True]), f"seed {seed} frame {i}")
+        if active[0] and wheel > 140.0 and v < 6.0 and self.cc.takeover.resuming:
+          self.assertLessEqual(abs(req - sign * wheel), CONVERGE_DEG + 1e-3, f"seed {seed} frame {i}: request {abs(req - sign * wheel):.2f} deg from the wheel")
+        if active[0] and not prev_active:
+          self.assertFalse(wheel > 140.0 and v < 6.0, f"seed {seed} frame {i}: ACTIVE started inside the region")
+          if started and wheel > 135.0 and v < 6.5:  # near the region (the lateral acceleration cap does not bind below 7 m/s)
+            self.assertGreaterEqual(inactive_run, GUARD_FRAMES, f"seed {seed} frame {i}: ACTIVE again after {inactive_run} inactive frames")
+        started = started or active[0]
+        inactive_run = 0 if active[0] else inactive_run + 1
+        prev_active = active[0]
+
+  def test_resume_with_a_slowly_unwinding_wheel(self):
+    out = self._replay(lambda i: self.WHEEL + 0.5 * i)
+    self.assertGreater(sum(a for a, _, _ in out), 20)
+    self._assert_resume_steps(out)
+
+  def test_resume_with_a_fast_wheel(self):
+    out = self._replay(lambda i: self.WHEEL + 1.3 * i)
+    self._assert_resume_steps(out)  # 1.3 deg/frame trajectory: steps stay <= 1 deg between ACTIVE frames (inactive where none exists)
+
+  def test_guard_boundaries_both_signs(self):
+    """150 / 170 deg wheel and 5 m/s, positive and negative: resume slowly unwinding, model 1.1x the wheel; all frames accepted, no ACTIVE while the
+    wheel is in the region (below 6 m/s), steps <= 1 deg."""
+    for sign in (1, -1):
+      for wheel in (149.0, 151.0, 169.0, 171.0, 216.0):
+        for v in (4.9, 5.1):
+          with self.subTest(wheel=sign * wheel, v=v):
+            self.setUp()
+            out = self._replay(lambda i, sign=sign, wheel=wheel: sign * (wheel - 0.3 * i), wheel0=sign * wheel, model=sign * wheel * 1.1, v=v, frames=400)
+            for i, (active, _, _) in enumerate(out):
+              if wheel - 0.3 * i > 140.0:
+                self.assertFalse(active, f"frame {i}: ACTIVE inside the region")
+            self.assertGreater(sum(a for a, _, _ in out), 20)
+            self._assert_active_steps(out)
+
+  def test_unsendable_wheel_pauses_with_a_grey_icon(self):
+    """Steering ACTIVE at 170 deg (4.9 m/s), then the wheel is at +-250 with the model at 245: past the EPS limit plus the guard band, so the model
+    limits leave no legal ACTIVE command. Inactive frames only (one per cycle, accepted), then an explicit pause after the guard time, grey the whole time."""
+    for sign in (1, -1):
+      with self.subTest(sign=sign):
+        self.setUp()
+        self._warm(sign * 170.0, 4.9)
+        self.assertFalse(self.cc.takeover.paused)
+        paused_at = None
+        for i in range(120):
+          cb, ok, active, icon, _ = self._frame(True, sign * 250.0, sign * 245.0, 4.9)
+          self.assertEqual((len(cb), ok, active), (1, [True], [False]))
+          self.assertEqual(icon, ICON_PAUSED)
+          if self.cc.takeover.paused and paused_at is None:
+            paused_at = i
+        self.assertIsNotNone(paused_at)
+        self.assertGreaterEqual(paused_at, GUARD_FRAMES)
+        self.assertLess(paused_at, GUARD_FRAMES + 5)
+
+  def test_guard_step_cap_never_exceeds_one_degree_and_tracking_delivers_active(self):
+    """last 146, wheel 160 (a contrived gap): the capped step cannot reach the guard's band, so inactive (accepted) and the next frame starts at the wheel;
+    then tracking a model that moves 0.5 deg per frame delivers ACTIVE every frame, steps <= 1 deg."""
+    self._warm(160.0, self.V)
+    self.assertFalse(self.cc.takeover.resuming)
+    self.cc.apply_angle_last = 146.0
+    self.safety.set_desired_angle_last(1460)
+    cb, ok, active, icon, req = self._frame(True, 160.0, 160.0)
+    self.assertEqual((ok, active), ([True], [False]))
+    prev = None
+    for i in range(100):
+      cb, ok, active, icon, req = self._frame(True, 160.0 + 0.15 * i, 160.0 + 0.15 * i + 3.0)
+      self.assertEqual((len(cb), ok, active), (1, [True], [True]), f"frame {i}")
+      if prev is not None:
+        self.assertLessEqual(abs(req - prev), 1.0 + 1e-6)
+      prev = req
+
+  def test_random_rx_out_of_step_with_controller_updates(self):
+    """Random wheel / model / speed walks (rising and falling speed below 6 m/s) with 0-5 extra RX wheel-speed frames the controller never reads
+    between updates: no rejected frame, no gap, ACTIVE steps <= 1 deg, green only with ACTIVE, ACTIVE is delivered. Lateral comes on at 130 deg and
+    the wheel turns into the region while ACTIVE (lateral never starts inside it)."""
+    import random
+    for seed in range(8):
+      rng = random.Random(seed)
+      self.setUp()
+      sign = rng.choice((1, -1))
+      wheel = sign * rng.uniform(145.0, 175.0)
+      counts = rng.randint(300, 640)
+      w = sign * 130.0
+      for _ in range(100):
+        self._frame(False, w, w, wheel_counts=(counts,) * 4)
+      for _ in range(150):
+        self._frame(True, w, w, wheel_counts=(counts,) * 4)
+      while w != wheel:
+        w += max(-0.5, min(0.5, wheel - w))
+        self._frame(True, w, w, wheel_counts=(counts,) * 4)
+      prev, n_active = None, 0
+      drift = rng.choice((-3, 0, 3))
+      for i in range(300):
+        counts = max(250, min(660, counts + drift + rng.randint(-4, 4)))
+        extra = [(max(250, min(660, counts + rng.randint(-8, 8))),) * 4 for _ in range(rng.randint(0, 5))]
+        wheel += rng.uniform(-0.8, 0.8)
+        wheel = sign * max(145.0, abs(wheel))
+        cb, ok, active, icon, req = self._frame(True, wheel, wheel + rng.uniform(-15, 15), wheel_counts=(counts,) * 4, extra_counts=extra)
+        self.assertEqual((len(cb), ok), (1, [True]), f"seed {seed} frame {i}")
+        self.assertFalse(icon == 2 and not active[0], f"seed {seed} frame {i}: green without ACTIVE")
+        if active[0] and prev is not None:
+          self.assertLessEqual(abs(req - prev), 1.0 + 1e-6, f"seed {seed} frame {i}")
+        prev = req if active[0] else None
+        n_active += active[0]
+      self.assertGreater(n_active, 30, f"seed {seed}")
+
+  def _enter(self, wheel, counts, v_ego=None, model=None, frames=150):
+    """Lateral on and settled at (wheel, model) at the given raw wheel counts. Lateral never starts inside the guard region, so a target there is
+    entered while ACTIVE: lateral comes on at 130 deg, then the wheel (and the model, same offset) turns in at 0.5 deg per frame, then 50 frames."""
+    model = wheel if model is None else model
+    v = sum(counts) / len(counts) * 0.03125 / 3.6
+    inside = self.cc.takeover.step_capped(wheel, v)
+    w = (130.0 if wheel > 0 else -130.0) if inside else wheel
+    for _ in range(100):
+      self._frame(False, w, w + model - wheel, wheel_counts=counts, v_ego=v_ego)
+    for _ in range(frames):
+      self._frame(True, w, w + model - wheel, wheel_counts=counts, v_ego=v_ego)
+    if inside:
+      while w != wheel:
+        w += max(-0.5, min(0.5, wheel - w))
+        self._frame(True, w, w + model - wheel, wheel_counts=counts, v_ego=v_ego)
+      for _ in range(50):
+        self._frame(True, wheel, model, wheel_counts=counts, v_ego=v_ego)
+    self.assertFalse(self.cc.takeover.paused)  # the ACTIVE path decides the next frames, not a pause
+
+  def test_quantised_wheel_speed_repro(self):
+    counts = (567, 567, 567, 566)
+    self._enter(160.0, counts)
+    self.cc.apply_angle_last = 146.0
+    self.safety.set_desired_angle_last(1460)
+    cb, ok, active, icon, req = self._frame(True, 161.2, 161.2, wheel_counts=counts)
+    self.assertEqual((len(cb), ok), (1, [True]))  # accepted: R1Guard's repro sent ACTIVE 151.2 and got rejected with a green icon
+    self.assertFalse(icon == 2 and not active[0])
+
+  def test_speed_history_out_of_step_with_the_panda_samples(self):
+    """R1Guard: warm at 530 counts per wheel, then the panda gets six samples at 565 while the controller reads only the latest once: our history
+    still holds the old low speeds, the panda's minimum is the new one. last 146, wheel 161.9: ACTIVE must not be sent unless accepted."""
+    self._enter(160.0, (530,) * 4)
+    for _ in range(6):
+      self.safety.safety_rx_hook(self.packer.make_can_msg_safety("WHEEL_SPEEDS", 0, {f"WHL_Spd{p}Val": 565 * 0.03125 for p in ("FL", "FR", "RL", "RR")}))
+    self.t += 60000
+    self.cc.apply_angle_last = 146.0
+    self.safety.set_desired_angle_last(1460)
+    cb, ok, active, icon, req = self._frame(True, 161.9, 161.9, wheel_counts=(565,) * 4)
+    self.assertEqual((len(cb), ok), (1, [True]))
+    self.assertFalse(icon == 2 and not active[0])
+
+  def test_outside_the_guard_region_the_commanded_angle_is_the_vehicle_model_chain(self):
+    """Randomized: wheel and model within LEAD_ANGLE (90 deg) below 6 m/s, or v >= 6 m/s, no takeover torque. After the resume blend the controller's
+    request is exactly what the vehicle model limiter computes from the last request (the panda checks the same model, hyundai_canfd_angle_models.h):
+    nothing of the guard-region step cap, lead band or backstop on top."""
+    import random
+    from opendbc.car.lateral import apply_steer_angle_limits_vm
+    from opendbc.car.hyundai.carcontroller import ANGLE_SAFETY_BASELINE_MODEL  # the platform's own panda model: no baseline re-limit
+    self.assertNotEqual(self.cc.CP.carFingerprint, ANGLE_SAFETY_BASELINE_MODEL)
+    for seed in range(6):
+      rng = random.Random(seed)
+      self.setUp()
+      v = rng.choice((3.0, 8.0, 18.0, 19.3, 25.0))
+      wheel_max = 78.0 if v < 6.0 else 250.0  # below 6 m/s: model = wheel +- 12 stays within 90 deg
+      counts = (round(v * 3.6 / 0.03125),) * 4
+      v = sum(counts) / 4 * 0.03125 / 3.6
+      wheel, last = rng.uniform(-wheel_max, wheel_max), None
+      for _ in range(100):
+        self._frame(False, wheel, wheel, wheel_counts=counts)
+      for i in range(300):
+        wheel = max(-wheel_max, min(wheel_max, wheel + rng.uniform(-0.6, 0.6)))
+        model = max(-300.0, min(300.0, wheel + rng.uniform(-12, 12)))
+        last = self.cc.apply_angle_last
+        cb, ok, active, icon, req = self._frame(True, wheel, model, wheel_counts=counts)
+        self.assertEqual((len(cb), ok), (1, [True]), f"seed {seed} frame {i}")
+        if not self.cc.takeover.resuming and not self.cc.takeover.paused:
+          desired = self.cc.angle_filter.x
+          ref = apply_steer_angle_limits_vm(desired, last, v, wheel, True, self.cc.params, self.cc.VM)
+          if ref is not None:
+            self.assertAlmostEqual(req, ref, places=4, msg=f"seed {seed} frame {i}")
+          self.assertFalse(self.cc.takeover.unsendable_frames and ref is not None)
+
+  def test_highway_speed_delivers_active_and_converges(self):
+    """R1Guard round 4: wheel 0, model 10 at 18 and 19.3 m/s, takeover off and on: ACTIVE every frame, never rejected, the request converges. Outside the
+    low-speed guard region no backstop runs."""
+    for torque in (0, 150):
+      for v in (18.0, 19.3):
+        with self.subTest(takeover=torque, v=v):
+          self.setUp()
+          self.cc, self.cs = _carcontroller(torque, curve_hold=True)
+          self._start_safety()
+          counts = (round(v * 3.6 / 0.03125),) * 4
+          for _ in range(100):
+            self._frame(False, 0.0, 10.0, wheel_counts=counts)
+          n_active, req = 0, 0.0
+          for i in range(400):
+            cb, ok, active, icon, req = self._frame(True, 0.0, 10.0, wheel_counts=counts)
+            self.assertEqual((len(cb), ok), (1, [True]), f"frame {i}")
+            n_active += active[0]
+          self.assertGreaterEqual(n_active, 390)
+          self.assertGreater(req, 4.9 if torque else 9.9)
+
+  def test_backstop_window(self):
+    """The backstop's window from `last`: the largest accepted steps, within its angle limit, None when nothing fits."""
+    check = _panda_angle_check()
+    for _ in range(6):
+      check.add_speed(18.0)
+    step, _ = check.limits_can(19.0)
+    lo, hi = check.window(0.0)
+    self.assertAlmostEqual(hi, (step - 1) / 10)
+    self.assertAlmostEqual(lo, -(step - 1) / 10)
+    self.assertEqual(check.window(0.0, 0.1), (-0.1, 0.1))  # the caller's own cap
+    self.assertIsNone(check.window(400.0))  # last beyond the angle limit by more than a step: nothing fits
+
+  def test_limit_intersects_guard_resume_step_and_backstop(self):
+    """R1Guard round 5: last 189.64, wheel 199.6, model 189.64 at 4.9 m/s; the backstop's angle limit (about 188.6) would put the request 11 deg from
+    the wheel (guard max 10): the intersection is empty, so inactive. A resume rate of 0.5 deg bounds the step too."""
+    f = TakeoverFilter(150, 100, 500, 5)  # resume rate 0.5 deg per frame
+    self.assertIsNone(f.limit(189.64, 189.64, 199.6, 4.9, backstop=(180.0, 188.6)))
+    self.assertEqual(f.limit(189.64, 189.64, 199.6, 4.9, backstop=(180.0, 190.2)), 189.64)  # already inside
+    self.assertEqual(f.limit(195.0, 189.64, 199.6, 4.9, backstop=(180.0, 190.2)), 190.2)  # nearest point of the intersection
+    f.resuming = True
+    self.assertIsNone(f.limit(195.0, 189.64, 199.6, 4.9, backstop=(180.0, 200.0)))  # resume window (last +- 0.5) and wheel +- 5 do not meet
+    self.assertTrue(f.paused and not f.resuming)  # an empty window while resuming in the region latches the pause
+    f.paused, f.resuming = False, True
+    self.assertEqual(f.limit(195.0, 189.64, 190.0, 4.9, backstop=(180.0, 200.0)), 190.0)  # the guard's cap |request| <= |wheel| binds, inside the 0.5 window
+    self.assertEqual(f.limit(180.0, 189.64, 190.0, 4.9, backstop=(180.0, 200.0)), 189.14)  # the 0.5 resume step, tighter than the 1 deg cap
+    self.assertIsNone(f.limit(195.0, 189.64, 199.6, 4.9, backstop=None))
+
+  def test_every_accepted_active_frame_satisfies_every_constraint(self):
+    """Property over random inputs, filtered speed != raw speed, panda samples out of step: any ACTIVE frame the controller sends is inside the guard
+    band, the cap, the resume window, the 1 deg step cap and the panda's real limits (libsafety accepts it)."""
+    import random
+    for seed in range(6):
+      rng = random.Random(100 + seed)
+      self.setUp()
+      sign = rng.choice((1, -1))
+      wheel = sign * rng.uniform(150.0, 165.0)
+      counts = rng.randint(300, 750)
+      self._enter(wheel, (counts,) * 4)
+      last, n_active = None, 0
+      for i in range(250):
+        counts = max(250, min(760, counts + rng.randint(-5, 5)))
+        extra = [(max(250, min(760, counts + rng.randint(-10, 10))),) * 4 for _ in range(rng.randint(0, 4))]
+        wheel = sign * max(145.0, abs(wheel + rng.uniform(-0.9, 0.9)))
+        last = self.cc.apply_angle_last
+        v_filtered = rng.choice((4.9, 5.4, 5.95))
+        cb, ok, active, icon, req = self._frame(True, wheel, wheel + rng.uniform(-15, 15), wheel_counts=(counts,) * 4, extra_counts=extra,
+                                                 v_ego=v_filtered)  # filtered speed differs from vEgoRaw
+        self.assertEqual((len(cb), ok), (1, [True]), f"seed {seed} frame {i}")
+        if active[0]:
+          if v_filtered < 5.0:  # the guard itself
+            self.assertLessEqual(abs(req - wheel), 10.0 + 1e-3, f"seed {seed} frame {i}: guard band")
+            self.assertLessEqual(abs(req), min(max(170.0, abs(wheel)), EPS_ANGLE_MAX) + 1e-3, f"seed {seed} frame {i}: guard cap")
+          self.assertLessEqual(abs(req - last), 1.0 + 1e-3, f"seed {seed} frame {i}: step cap")
+          if self.cc.takeover.resuming:  # R1Guard round 6 nit: the resume window too (limit() saw resuming whenever it is still set after update())
+            self.assertLessEqual(abs(req - last), self.cc.takeover.resume_rate + 1e-3, f"seed {seed} frame {i}: resume rate")
+            self.assertLessEqual(abs(req - wheel), CONVERGE_DEG + 1e-3, f"seed {seed} frame {i}: resume convergence")
+          n_active += 1
+      self.assertGreater(n_active, 20, f"seed {seed}: the ACTIVE constraints were actually checked")
+
+  def test_sendable_turn_is_not_paused(self):
+    """Negative counterpart: steering ACTIVE into a wheel of 175 deg at 4.9 m/s has a legal ACTIVE command, lateral stays on without a pause."""
+    counts = self._warm(175.0, 4.9)
+    n_active = sum(self._frame(True, 175.0, 175.0, wheel_counts=counts)[2][0] for _ in range(150))
+    self.assertFalse(self.cc.takeover.paused)
+    self.assertGreater(n_active, 20)
+
+  # --- route 3a: a hand on the wheel in the guard region (v < 6 m/s, |wheel| > 140 deg) is a pause, never "holding the curve" ---
+
+  def _warm(self, wheel, v, frames=150, model=None):
+    """_enter at the wheel counts for speed v; returns the counts."""
+    counts = (round(v * 3.6 / 0.03125),) * 4
+    self._enter(wheel, counts, model=model, frames=frames)
+    return counts
+
+  def test_route_3a_1_31_3_hand_along_the_turn_pauses_without_active_frames(self):
+    """1:31.3: 6 mph (2.68 m/s), wheel 250 deg (170 here: the EPS takes no request past 175 deg), curve hold on, torque 250-520 along the turn with
+    steeringPressed. Before: ACTIVE for 13-14 frames (gain 0.03, request = wheel), then the EPS faulted. Now: paused within the frame, INACTIVE at the
+    measured angle, grey icon, no ACTIVE frame."""
+    for sign in (1, -1):
+      with self.subTest(sign=sign):
+        self.setUp()
+        wheel, v = sign * 170.0, 2.68
+        counts = self._warm(wheel, v)
+        self.assertFalse(self.cc.takeover.paused)
+        for i, tq in enumerate([250.0, 300.0, 361.0, 450.0, 520.0] * 40):
+          cb, ok, active, icon, req = self._frame(True, wheel, wheel, wheel_counts=counts, torque=sign * tq, pressed=True)
+          self.assertEqual((len(cb), ok, active), (1, [True], [False]), f"frame {i}")
+          self.assertEqual(icon, ICON_PAUSED, f"frame {i}")
+          self.assertAlmostEqual(req, wheel, places=4, msg=f"frame {i}: INACTIVE at the measured angle")
+          self.assertTrue(self.cc.takeover.paused)
+          self.assertEqual(self.cc.apply_torque_last, 0)
+
+  def test_route_45_7_46_7_no_active_re_entry_at_minus_341(self):
+    """Route 45 7:46.7: 0.94 m/s (2.1 mph), wheel -341 deg (-170 here: the EPS takes no request past 175 deg), the driver's hand 70-187 below the
+    takeover torque, not pressed. Before: after the pause the controller resumed ACTIVE for 14 frames (gain 0.03, request 3 deg from the wheel) and the
+    EPS faulted. Now, closed loop with the real panda: after the takeover no ACTIVE frame while the wheel is in the region (every frame accepted,
+    grey), and steering comes back once it is unwound below 140 deg, ACTIVE steps <= 1 deg."""
+    for sign in (1, -1):
+      with self.subTest(sign=sign):
+        self.setUp()
+        wheel, v = sign * -170.0, 0.94
+        counts = self._warm(wheel, v)
+        self.assertFalse(self.cc.takeover.paused)
+        for _ in range(10):  # the driver takes the wheel
+          self._frame(True, wheel, wheel, wheel_counts=counts, torque=sign * -300.0, pressed=True)
+        self.assertTrue(self.cc.takeover.paused)
+        for i in range(300):  # light hand, then hand off, still at -341
+          cb, ok, active, icon, _ = self._frame(True, wheel, wheel, wheel_counts=counts, torque=sign * -70.0 if i < 150 else 0.0)
+          self.assertEqual((len(cb), ok, active, icon), (1, [True], [False], ICON_PAUSED), f"frame {i}")
+        out, w = [], wheel
+        for _ in range(400):  # the driver unwinds at 1 deg per frame to 120 deg
+          w = (1.0 if w > 0 else -1.0) * max(120.0, abs(w) - 1.0)
+          cb, ok, active, icon, req = self._frame(True, w, w, wheel_counts=counts)
+          self.assertEqual((len(cb), ok), (1, [True]))
+          if abs(w) > 140.0:
+            self.assertFalse(active[0], f"ACTIVE at {w:.0f} deg")
+          out.append((active[0], req, icon))
+        self.assertGreater(sum(a for a, _, _ in out), 100)
+        self._assert_active_steps(out)
+
+  def test_route_3a_after_the_eps_flag_no_retry_while_the_hand_holds(self):
+    """The flag (steerFaultTemporary 61 frames) in the region, the hand still holds along the turn, also after the wheel unwinds out of the region:
+    no ACTIVE frame for 3 s; once the hand is off for the hold time (and the fault 1 s) steering comes back."""
+    self.setUp()
+    wheel, v = 170.0, 2.68
+    counts = self._warm(wheel, v)
+    for _ in range(61):
+      cb, ok, active, icon, _ = self._frame(False, wheel, wheel, wheel_counts=counts, torque=361.0, pressed=True, fault=True)
+      self.assertEqual((ok, active), ([True], [False]))
+    self.assertTrue(self.cc.takeover.strict)
+    unwind = 170.0
+    for i in range(300):  # hand on, wheel unwinds from 170 to 120 deg (out of the region, still a curve for F22)
+      unwind = max(120.0, unwind - 0.7)
+      cb, ok, active, icon, _ = self._frame(True, unwind, unwind, wheel_counts=counts, torque=300.0, pressed=True)
+      self.assertEqual((ok, active, icon), ([True], [False], ICON_PAUSED), f"frame {i}")
+    self.assertTrue(self.cc.takeover.paused)
+    n_active = 0
+    for _ in range(250):  # hand off
+      cb, ok, active, icon, _ = self._frame(True, unwind, unwind, wheel_counts=counts)
+      self.assertEqual(ok, [True])
+      n_active += active[0]
+    self.assertFalse(self.cc.takeover.paused)
+    self.assertFalse(self.cc.takeover.strict)
+    self.assertGreater(n_active, 100)
+
+  def test_inactive_beyond_the_eps_limit_is_clipped_because_the_panda_demands_it(self):
+    """A wheel beyond the EPS limit (route 3a 1:28.3-1:29.7 was 362-409 deg; the LFA_ALT limit is 175 deg): the INACTIVE request is fixed at 175.0. The
+    panda clamps the INACTIVE band to clamp(measured, 175) +- 0.1 deg, so the clip is what it accepts; the unclipped measured angle is rejected (and
+    would reset its angle state)."""
+    from opendbc.sunnypilot.car.hyundai.lfa_alt import create_lfa_alt
+    for sign in (1, -1):
+      with self.subTest(sign=sign):
+        self.setUp()
+        for wheel in (181.0, 220.0, 409.0):
+          cb, ok, active, icon, req = self._frame(False, sign * wheel, sign * wheel, 4.9)
+          self.assertEqual((len(cb), ok, active), (1, [True], [False]))
+          self.assertEqual(req, sign * EPS_ANGLE_MAX)
+        msg = create_lfa_alt(self.cc.packer, self.cc.CAN, False, sign * 409.0, 0)
+        self.assertFalse(self.safety.safety_tx_hook(self.libsafety_py.make_CANPacket(msg[0], msg[2], msg[1])))
+
+  def test_a_wheel_past_the_eps_limit_never_gets_an_active_request(self):
+    """Route 45's -341 deg, route 3a's 250 deg: with the request capped at 175 deg the guard band (wheel +- 10) leaves no request past 185 deg, so
+    every frame is inactive at 175.0 (accepted), grey, and the unsendable counter pauses steering; ACTIVE starts again below the region."""
+    for sign in (1, -1):
+      with self.subTest(sign=sign):
+        self.setUp()
+        counts = self._warm(sign * 170.0, 2.68)
+        n_active = 0
+        for i in range(200):
+          wheel = sign * min(341.0, 170.0 + 2.0 * i)
+          cb, ok, active, icon, req = self._frame(True, wheel, wheel, wheel_counts=counts)
+          self.assertEqual((len(cb), ok), (1, [True]))
+          if abs(wheel) > 190.0:
+            self.assertEqual((active, icon, req), ([False], ICON_PAUSED, sign * EPS_ANGLE_MAX), f"frame {i}")
+          n_active += active[0]
+        self.assertTrue(self.cc.takeover.paused)
+        self.assertGreater(n_active, 5)
+
+  def test_outside_the_region_the_along_turn_hold_is_unchanged(self):
+    """Above 6 m/s, or a wheel within 140 deg, the F22 along-turn exemption still holds: same controller, hand 300 along the turn, pressed."""
+    for v, wheel in ((7.0, 170.0), (2.68, 120.0)):  # 7 m/s: inside the lateral acceleration cap (the cap at 8 m/s is below 170 deg)
+      with self.subTest(v=v, wheel=wheel):
+        self.setUp()
+        counts = self._warm(wheel, v)
+        for _i in range(200):
+          self._frame(True, wheel, wheel, wheel_counts=counts, torque=300.0, pressed=True)
+        self.assertFalse(self.cc.takeover.paused)
+
+  def test_route_42_13_13_a_lagging_wheel_never_falls_more_than_10_deg_behind_the_request(self):
+    """Route 42 13:12.5-13:13.6 shape, closed loop against the real panda: 3.2 m/s, hand off, the model's turn tightens 1.5 deg per frame from 60 to
+    165 deg while the EPS turns the wheel at most 1 deg per frame toward our request. Before: the request ran ahead (47 deg at the wheel's 144 deg in
+    the log), and the guard's band then left no sendable request. Now every frame: one 0xCB, accepted, ACTIVE, the request at most 11 deg ahead of
+    the wheel (the band plus one frame of wheel travel), and the wheel still reaches the model's angle."""
+    for sign in (1, -1):
+      with self.subTest(sign=sign):
+        self.setUp()
+        v, wheel = 3.2, sign * 60.0
+        counts = self._warm(wheel, v)
+        model = wheel
+        for i in range(200):
+          model = sign * min(165.0, abs(model) + 1.5)
+          cb, ok, active, _, req = self._frame(True, wheel, model, wheel_counts=counts)
+          self.assertEqual((len(cb), ok, active), (1, [True], [True]), f"frame {i}: wheel {wheel:.1f}")
+          self.assertLessEqual(abs(req - wheel), 11.0, f"frame {i}: request {req:.1f}, wheel {wheel:.1f}")
+          wheel += max(-1.0, min(1.0, req - wheel))
+        self.assertAlmostEqual(wheel, model, delta=1.0)
+
+  def test_resume_outside_the_guard_region_stays_inside_the_vehicle_model_window(self):
+    """R1 P1: 30 m/s, the model asks 20 deg more than the wheel, the wheel moves 0.8 deg per frame (under the 1 deg 'fast' threshold) while lateral resumes.
+    The convergence clip (wheel +- 5) used to undo the vehicle model's 0.2 deg step: the request ran ahead, the panda rejected it, reset its reference
+    to the measured angle and Python kept the rejected request. Every frame must be one accepted 0xCB, the request must keep stepping within the model."""
+    counts = (round(30.0 * 3.6 / 0.03125),) * 4
+    for sign in (1, -1):
+      with self.subTest(sign=sign):
+        self.setUp()
+        for _ in range(100):
+          self._frame(False, 0.0, 0.0, wheel_counts=counts)
+        n_active, prev = 0, None
+        for i in range(300):
+          wheel = sign * min(8.0, 0.8 * (i + 1))
+          cb, ok, active, icon, req = self._frame(True, wheel, wheel + sign * 20.0, wheel_counts=counts)
+          self.assertEqual((len(cb), ok), (1, [True]), f"frame {i}: wheel {wheel:.1f}")
+          if active[0] and prev is not None:
+            self.assertLessEqual(abs(req - prev), 0.3, f"frame {i}")
+          prev = req if active[0] else None
+          n_active += active[0]
+        self.assertGreater(n_active, 100)
+
+  def test_eps_angle_limit_holds_in_every_window_up_to_six_m_s(self):
+    """R1 P1: the 175 deg cap used to apply only in the guard band (below 5 m/s); at 5.5 m/s, wheel 186, last 175 the step window returned 176 and the
+    request could ratchet outward. Filter level, then closed loop against the panda."""
+    f = TakeoverFilter(150, 100, 500, 10, max_angle=EPS_ANGLE_MAX)
+    for sign in (1, -1):
+      for v in (3.0, 5.0, 5.5, 5.99):
+        self.assertLessEqual(abs(f.limit(sign * 190.0, sign * 175.0, sign * 186.0, v) or 0.0), EPS_ANGLE_MAX, f"v {v}")
+      f.resuming = True
+      self.assertLessEqual(abs(f.limit(sign * 190.0, sign * 175.0, sign * 186.0, 5.5) or 0.0), EPS_ANGLE_MAX)
+      f.resuming = False
+    for sign in (1, -1):
+      with self.subTest(sign=sign):
+        self.setUp()
+        counts = self._warm(sign * 170.0, 5.5)
+        for i in range(60):
+          cb, ok, active, icon, req = self._frame(True, sign * 186.0, sign * 190.0, wheel_counts=counts)
+          self.assertEqual((len(cb), ok), (1, [True]), f"frame {i}")
+          self.assertLessEqual(abs(req), EPS_ANGLE_MAX, f"frame {i}")
+
+  def test_resume_rate_never_exceeds_the_eps_rate(self):
+    """R1 P1: HyundaiResumeAngleRate above 22 (2.2 deg per frame) must not let the resume step past what the EPS takes."""
+    self.assertEqual(TakeoverFilter(150, 100, 500, 50, max_rate=2.2).resume_rate, 2.2)
+    self.assertEqual(TakeoverFilter(150, 100, 500, 10, max_rate=2.2).resume_rate, 1.0)
+
+    def tweak(cp_sp):
+      cp_sp.hyundaiTakeoverTorque, cp_sp.hyundaiTakeoverReleaseTorque, cp_sp.hyundaiTakeoverHoldMs, cp_sp.hyundaiResumeAngleRateX10 = 150, 100, 500, 90
+    _, _, cc, _ = gv70_controller(tweak_sp=tweak)
+    self.assertEqual(cc.takeover.resume_rate, cc.params.ANGLE_LIMITS.MAX_ANGLE_RATE)
+
+
 class TestNudgeResumeRoute55(unittest.TestCase):
   """Route 55 3:16.9-3:19.0 (T24), closed loop against the real panda (libsafety, CAMERA_HANDBACK): 14.3 m/s, openpilot steering with lateral
   permission, cruise off. The driver holds the wheel (takeover pause), the car's lane-departure nudge comes, so the camera's 0xCB reaches the car and

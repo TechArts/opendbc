@@ -18,6 +18,7 @@ from opendbc.car.hyundai.takeover import TakeoverFilter, STEP_CAP_DEG
 from opendbc.car.interfaces import CarControllerBase
 
 from opendbc.sunnypilot.car.hyundai.ccnc import CcncCarController
+from opendbc.sunnypilot.car.hyundai.cluster_alert import ClusterAlertCarController
 from opendbc.sunnypilot.car.hyundai.escc import EsccCarController
 from opendbc.sunnypilot.car.hyundai.icbm import IntelligentCruiseButtonManagementInterface
 from opendbc.sunnypilot.car.hyundai.lfa_alt import LFA_ALT_ANGLE_LIMITS, create_lfa_alt, gv70_lfa_alt
@@ -118,10 +119,11 @@ def parse_scaled_value(val, scale=10):
 
 
 class CarController(CarControllerBase, CcncCarController, EsccCarController, LeadDataCarController, LongitudinalController, MadsCarController,
-                    IntelligentCruiseButtonManagementInterface):
+                    IntelligentCruiseButtonManagementInterface, ClusterAlertCarController):
   def __init__(self, dbc_names, CP, CP_SP):
     CarControllerBase.__init__(self, dbc_names, CP, CP_SP)
     CcncCarController.__init__(self, CP, CP_SP)
+    ClusterAlertCarController.__init__(self)
     EsccCarController.__init__(self, CP, CP_SP)
     MadsCarController.__init__(self)
     LeadDataCarController.__init__(self, CP)
@@ -139,6 +141,7 @@ class CarController(CarControllerBase, CcncCarController, EsccCarController, Lea
     self.VM = VehicleModel(CP)
     self.BASELINE_VM = VehicleModel(get_baseline_safety_cp())
     self.apply_angle_last = 0
+    self.lat_unsent = False  # latActive, but no ACTIVE 0xCB goes out this cycle (gain 0, driver takeover, or a request the panda would reject)
     self.lat_resync = False  # this cycle's 0xCB is the inactive re-sync frame after an unsent cycle (T24)
 
     # camera hand-back (GV70 CCNC LFA_ALT): openpilot sends the lateral frames except while the car's own lane-keeping nudge steers, see handback.py
@@ -178,6 +181,7 @@ class CarController(CarControllerBase, CcncCarController, EsccCarController, Lea
   def update(self, CC, CC_SP, CS, now_nanos):
     EsccCarController.update_escc(self, CS)
     LeadDataCarController.update_lead_data(self, CC_SP)
+    self.update_cluster_alert(CC_SP, self.frame)
     MadsCarController.update_mads(self, self.CP, CC, CC_SP, self.frame)
     if self.frame % 5 == 0:
       LongitudinalController.update_longitudinal(self, CC, CS)
@@ -257,6 +261,7 @@ class CarController(CarControllerBase, CcncCarController, EsccCarController, Lea
       apply_torque = 0
 
     self.apply_torque_last = apply_torque
+    self.lat_unsent = CC.latActive and not apply_steer_req  # latActive, but no ACTIVE frame goes out (gain 0, taken over, or a frame the panda would reject)
 
     # accel + longitudinal
     accel = float(np.clip(actuators.accel, CarControllerParams.ACCEL_MIN, CarControllerParams.ACCEL_MAX))

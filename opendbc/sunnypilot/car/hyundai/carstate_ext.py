@@ -32,6 +32,7 @@ class CarStateExt:
     self.aBasis = 0.0
     self.msg_161 = {}
     self.msg_162 = {}
+    self.msg_1b5 = {}  # the camera's lane positions (FR_CMR_03_50ms): the dash's lane lines move with them during a lane change
     self.mdps = {}
     self.cruise_buttons_msg = {}
     self.lfa_alt = {}
@@ -133,6 +134,8 @@ class CarStateExt:
     if self.ccnc_lfa_steering:
       self.msg_161 = copy.copy(cp_cam.vl["CCNC_0x161"])
       self.msg_162 = copy.copy(cp_cam.vl["CCNC_0x162"])
+      msg_1b5 = self._fresh_msg(cp_cam, "FR_CMR_03_50ms", "FR_CMR_AlvCnt3Val")
+      self.msg_1b5 = copy.copy(msg_1b5) if msg_1b5 is not None else {}  # stale or never sent: the dash keeps the camera's positions
       # never copy before the real MDPS has arrived: the copy is re-sent to the camera, which must not get default values
       if cp.ts_nanos["MDPS"]["COUNTER"]:
         self.mdps = copy.copy(cp.vl["MDPS"])

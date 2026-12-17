@@ -301,6 +301,28 @@ class TestCarControllerHandback(unittest.TestCase):
       sent = self._msgs(lat_active=False)
       self.assertEqual(sent & {0xCB, 0xEA}, {0xCB, 0xEA})
 
+  def _lfa_icon(self, buttons=()):
+    """the LFA_ICON of the 0x161 frame we send (the icon cadence needs frame % 5 == 0 and real CCNC frames)"""
+    self.cc.frame = (self.cc.frame // 5 + 1) * 5
+    self.cs.out.buttonEvents = [structs.CarState.ButtonEvent(type=t, pressed=True) for t in buttons]
+    cc = structs.CarControl()
+    self.cc.create_canfd_msgs(False, 0, 0.0, 0.0, False, self.hud, self.cs, cc)
+    msgs = CcncCarController.update_ccnc(self.cc, self.cs, cc)
+    self.cc.frame += 1
+    parser = CANParser(DBC_NAME, [("CCNC_0x161", 0)], 0)
+    parser.update([(0, [(m[0], m[1], 0) for m in msgs if m[0] == 0x161])])
+    return parser.vl["CCNC_0x161"]["LFA_ICON"]
+
+  def test_icon_off_at_the_lfa_off_press_not_after_the_blink(self):
+    self.cs.msg_161, self.cs.msg_162 = dbc_defaults("CCNC_0x161"), dbc_defaults("CCNC_0x162")
+    self.cs.cam_lfa_icon, self.cs.cam_lka_ind = 2, 1
+    for _ in range(4):
+      self.assertEqual(1, self._lfa_icon())  # MADS off, the car's LFA on and green: ours grey (the real state of the car's LFA)
+    self.assertEqual(0, self._lfa_icon((ButtonType.lkas,)))  # LFA button: ours is off at once
+    for icon in (3, 0, 3, 0):  # the camera blinks, then settles at 0
+      self.cs.cam_lfa_icon = icon
+      self.assertEqual(0, self._lfa_icon())
+
   def _control_msgs(self, lat_active=True, enabled=False):
     cc = structs.CarControl(enabled=enabled, latActive=lat_active)
     msgs = self.cc.create_canfd_msgs(True, 1, 0.0, 0.0, False, self.hud, self.cs, cc)
