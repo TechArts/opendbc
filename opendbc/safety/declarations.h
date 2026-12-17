@@ -356,6 +356,9 @@ typedef struct {
   // sunnypilot
   int gas_interceptor_prev;
 
+  // Hyundai CAN FD LFA_ALT: openpilot sent its own MDPS copy to the camera, see modes/hyundai_canfd.h
+  bool hyundai_canfd_mdps_tx;
+
   // MADS, see sunnypilot/mads.h
   ButtonState mads_button_press;
   MADSState m_mads_state;
