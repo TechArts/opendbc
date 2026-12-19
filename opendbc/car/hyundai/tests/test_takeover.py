@@ -330,7 +330,7 @@ def _carcontroller(takeover_torque, curve_hold=False):
 
 
 class TestControllerTakeover(unittest.TestCase):
-  def _update(self, cc, cs, torque, angle_cmd=30.0, angle=5.0, lane_change=False):
+  def _update(self, cc, cs, torque, angle_cmd=30.0, angle=5.0, blinker=False, lane_changing=False):
     cs.out = structs.CarState(vEgo=10.0, vEgoRaw=10.0, steeringTorque=torque, steeringAngleDeg=angle)
     cs.mdps = {"MDPS_ADASAciActvSta_Lv2": 1}
     cs.lfa_alt = {"COUNTER": 100, "ADAS_ActvACILvl2Sta": 2}
@@ -338,9 +338,9 @@ class TestControllerTakeover(unittest.TestCase):
     cs.main_cruise_enabled = True
     cs.cruise_info = {"COUNTER": 50, "ACC_ObjDist": 0, "ACC_ObjRelSpd": 0}
     cc.tuning = SimpleNamespace(stopping=False, actual_accel=0.0, jerk_lower=0.5, jerk_upper=0.5)
-    CC = structs.CarControl(latActive=True, leftBlinker=lane_change)
+    CC = structs.CarControl(latActive=True, leftBlinker=blinker)
     CC.actuators.steeringAngleDeg = angle_cmd
-    act, _ = cc.update(CC.as_reader(), structs.CarControlSP(), cs, 0)
+    act, _ = cc.update(CC.as_reader(), structs.CarControlSP(laneChanging=lane_changing), cs, 0)
     return act
 
   def test_pause_sends_measured_angle_and_zero_gain(self):
@@ -374,13 +374,14 @@ class TestControllerTakeover(unittest.TestCase):
     self.assertGreater(outputs[True][1], 0)
 
   def test_lane_change_push_along_the_turn_pauses_in_controller(self):
-    # the same along-turn hand as above with curve hold on: in openpilot's lane change (controlsd's CC blinker) it is a takeover
+    # the same along-turn hand as above with curve hold on. preLaneChange (controlsd's CC blinker on, no laneChanging) in a curve keeps curve hold:
+    # it waits without a time limit. Once the lane change runs (carControlSP.laneChanging) the hand is a takeover.
     outputs = {}
-    for lane_change in (False, True):
+    for lane_changing in (False, True):
       cc, cs = _carcontroller(150, curve_hold=True)
       for _ in range(400):
-        act = self._update(cc, cs, 250.0, angle_cmd=30.0, angle=30.0, lane_change=lane_change)
-      outputs[lane_change] = (cc.takeover.paused, act.torqueOutputCan)
+        act = self._update(cc, cs, 250.0, angle_cmd=30.0, angle=30.0, blinker=True, lane_changing=lane_changing)
+      outputs[lane_changing] = (cc.takeover.paused, act.torqueOutputCan)
     self.assertFalse(outputs[False][0])
     self.assertGreater(outputs[False][1], 0)
     self.assertEqual(outputs[True], (True, 0))

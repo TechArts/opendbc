@@ -210,7 +210,7 @@ class CarController(CarControllerBase, CcncCarController, EsccCarController, Lea
 
       paused = self.takeover.update(CS.out.steeringTorque, CS.out.steeringPressed, CS.out.steerFaultTemporary, CS.out.vEgo,
                                     CS.out.steeringAngleDeg, desired_angle, CC.latActive, model_angle,
-                                    lane_change=CC.leftBlinker or CC.rightBlinker)
+                                    lane_change=CC_SP.laneChanging)
       lat_active = CC.latActive and not paused
 
       apply_angle = apply_steer_angle_limits_vm(desired_angle, self.apply_angle_last, v_ego_raw, CS.out.steeringAngleDeg, lat_active, self.params, self.VM)
