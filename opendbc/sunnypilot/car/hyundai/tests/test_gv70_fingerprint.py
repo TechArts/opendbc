@@ -67,8 +67,13 @@ def test_early_fingerprint_gets_the_normal_start_config(early):
   assert config(*params(early)) == config(*params(GV70_FINGERPRINT))
 
 
-def test_left_alone_when_the_camera_was_seen_or_not_a_real_ecan():
-  assert complete_gv70_fingerprint(GV70, GV70_FINGERPRINT) is GV70_FINGERPRINT
+def test_camera_woke_partly():
+  """The ccNC frames seen but not yet LFA_ALT's 0xCB or the radar bus: completed like the others."""
+  partial = {0: dict(ROUTE_170[0]) | {0x161: 32, 0x162: 32}, 2: {0x161: 32, 0x162: 32}}
+  assert config(*params(partial)) == config(*params(GV70_FINGERPRINT))
+
+
+def test_left_alone_when_not_a_real_ecan_or_another_car():
   minimal = gen_empty_fingerprint() | {0: {0x1CF: 8}}
   assert complete_gv70_fingerprint(GV70, minimal) is minimal
   assert complete_gv70_fingerprint(CAR.KIA_EV6, ROUTE_170) is ROUTE_170

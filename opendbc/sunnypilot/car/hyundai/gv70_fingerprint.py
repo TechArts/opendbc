@@ -51,18 +51,16 @@ GV70_FINGERPRINT: dict[int, dict[int, int]] = {
     0x4F0: 8, 0x4F2: 8, 0x4F3: 8, 0x500: 32, 0x51F: 32, 0x570: 32, 0x60D: 8, 0x62B: 8,
   },
 }
-CCNC_MSGS = (0x161, 0x162)
 
 
 def complete_gv70_fingerprint(candidate: str, fingerprint: dict[int, dict[int, int]]) -> dict[int, dict[int, int]]:
   """A GV70 fingerprinted before its radar and camera buses woke (a quick ignition cycle: card's 2 s window saw ECAN only, routes 105,
   160, 170) gets the buses' normal messages added, so the ccNC / LFA_ALT / camera SCC / radar detections come out as on a normal start.
   Without that the whole drive runs as a plain CAN-FD car: no openpilot cruise from MAIN, no radar, other steering messages. Seen messages
-  are kept. Only a real ECAN fingerprint (at least half its normal messages: 165 and 169 of 199 on those starts) is completed, so docs'
-  empty one and the tests' minimal ones stay as they are; so does one where the camera's ccNC frames were seen."""
+  are kept, and a normal start's fingerprint comes out with the same config (the merge only adds what it already has), so a camera that
+  woke only partly (ccNC frames but not yet 0xCB) is covered too. Only a real ECAN fingerprint (at least half its normal messages: 165 and
+  169 of 199 on those starts) is completed, so docs' empty one and the tests' minimal ones stay as they are."""
   if candidate != CAR.GENESIS_GV70_2ND_GEN or len(fingerprint.get(0, {})) < len(GV70_FINGERPRINT[0]) // 2:
-    return fingerprint
-  if any(all(a in fingerprint.get(b, {}) for a in CCNC_MSGS) for b in GV70_FINGERPRINT):
     return fingerprint
   return {b: GV70_FINGERPRINT.get(b, {}) | msgs for b, msgs in fingerprint.items()} | \
          {b: dict(msgs) for b, msgs in GV70_FINGERPRINT.items() if b not in fingerprint}
