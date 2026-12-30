@@ -384,14 +384,6 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
     }
   }
 
-  if (msg->addr == 0x1256U) {
-    const int mode = (msg->data[3] << 8) | msg->data[4];
-    const int param = (msg->data[5] << 8) | msg->data[6];
-    if ((mode != 5) || (param != 1) || ((msg->data[7] & ~0x7FU) != 0U)) {
-      tx = false;
-    }
-  }
-
   // steering
   const bool lka_steering = safety_setup.hyundai_canfd_lka_steer_msg && !safety_setup.hyundai_longitudinal && !safety_setup.hyundai_canfd_adas_drv_interceptor;
   unsigned int steer_addr = lka_steering ? hyundai_canfd_get_lka_addr() : 0x12aU;
